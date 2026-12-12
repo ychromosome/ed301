@@ -1,7 +1,7 @@
 //! Internal extended-coordinate arithmetic for the ED301-v2 Edwards group.
 //!
 //! The formulas are complete for a twisted-Edwards curve with square `a` and
-//! nonsquare `d`. Secret fixed-base multiplication uses a signed-radix-16
+//! nonsquare `d`. Secret fixed-base multiplication uses a signed-radix-32
 //! comb. Public verification uses variable-time wNAF/Straus arithmetic; the
 //! 301-round ladder remains a test reference.
 
@@ -23,16 +23,19 @@ use crate::generated_parameters::{EDWARDS_A, EDWARDS_D_MAGNITUDE};
 const _: () = assert!(crate::generated_parameters::HALVING_P_MOD_4 == 3);
 const _: () = assert!(crate::generated_parameters::HALVING_CHI_B == -1);
 const _: () = assert!(crate::generated_parameters::HALVING_CHI_D_A_MINUS_D == 1);
-const BASEPOINT_TABLE_ROWS: usize = FIELD_BYTES;
-const BASEPOINT_TABLE_WIDTH: usize = 8;
+const RADIX32_DIGITS: usize = (8 * FIELD_BYTES).div_ceil(5);
+const _: () = assert!((RADIX32_DIGITS - 1) * 5 == 8 * FIELD_BYTES - 4);
+const BASEPOINT_TABLE_ROWS: usize = RADIX32_DIGITS.div_ceil(3);
+const BASEPOINT_TABLE_WIDTH: usize = 16;
 const BASEPOINT_TABLE_SIZE: usize = BASEPOINT_TABLE_ROWS * BASEPOINT_TABLE_WIDTH;
-const RADIX16_DIGITS: usize = FIELD_BYTES * 2;
 const BASEPOINT_WNAF_WIDTH: u32 = 8;
-const POINT_WNAF_WIDTH: u32 = 8;
+const POINT_WNAF_WIDTH: u32 = 5;
+const SPLIT: usize = (FIELD_BITS + 1) / 2;
+const _: () = assert!(2 * SPLIT == FIELD_BITS + 1);
 const BASEPOINT_ODD_MULTIPLES: usize = 1 << (BASEPOINT_WNAF_WIDTH - 2);
 const POINT_ODD_MULTIPLES: usize = 1 << (POINT_WNAF_WIDTH - 2);
 
-pub(crate) type VartimePointTable = [AffineNielsPoint; POINT_ODD_MULTIPLES];
+pub(crate) type VartimePointTable = [EdwardsPoint; 2 * POINT_ODD_MULTIPLES];
 
 #[cfg(test)]
 pub(crate) const BASEPOINT_ENCODING: [u8; FIELD_BYTES] = crate::generated_parameters::BASE_ENCODING;
@@ -105,6 +108,7 @@ impl AffineNielsPoint {
         dt_abs: FieldElement::ZERO,
     };
 
+    #[cfg(test)]
     fn from_projective(point: EdwardsPoint, inverse_z: FieldElement) -> Self {
         let x = point.x.mul(inverse_z);
         let y = point.y.mul(inverse_z);
@@ -180,14 +184,18 @@ impl DoublingTerms {
         }
     }
 
-    /// Form all four canonical extended coordinates.
     #[inline(always)]
     fn extended(self) -> EdwardsPoint {
-        EdwardsPoint {
-            x: self.cross.mul(self.difference).canonical(),
-            y: self.sum.mul(self.twisted_difference).canonical(),
-            z: self.difference.mul(self.sum).canonical(),
-            t: self.cross.mul(self.twisted_difference).canonical(),
+        self.lazy_extended().canonical()
+    }
+
+    #[inline(always)]
+    fn lazy_extended(self) -> LazyPoint {
+        LazyPoint {
+            x: self.cross.mul(self.difference),
+            y: self.sum.mul(self.twisted_difference),
+            z: self.difference.mul(self.sum),
+            t: self.cross.mul(self.twisted_difference),
         }
     }
 
@@ -207,8 +215,8 @@ impl DoublingTerms {
 /// Coordinates stay lazily reduced below `2p`. A run of doublings that is not
 /// followed by an addition does not need `T`, so each such doubling saves one
 /// field multiplication and the canonical corrections; only the doubling
-/// before an addition forms the extended point. Secret-scalar paths keep
-/// using [`EdwardsPoint::double`].
+/// before an addition forms the extended point. The fixed-base comb
+/// uses [`LazyPoint`] throughout instead.
 #[derive(Clone, Copy)]
 struct ProjectivePoint {
     x: Lazy,
@@ -238,6 +246,92 @@ impl ProjectivePoint {
 
     fn double_extended(self) -> EdwardsPoint {
         self.doubling_terms().extended()
+    }
+}
+
+/// Extended accumulator. Each product returns a coordinate below 2p,
+/// which is already the input bound for the next mixed addition.
+#[derive(Clone, Copy)]
+struct LazyPoint {
+    x: Lazy,
+    y: Lazy,
+    z: Lazy,
+    t: Lazy,
+}
+
+impl zeroize::Zeroize for LazyPoint {
+    fn zeroize(&mut self) {
+        self.x.zeroize();
+        self.y.zeroize();
+        self.z.zeroize();
+        self.t.zeroize();
+        #[cfg(test)]
+        {
+            for coordinate in [self.x, self.y, self.z, self.t] {
+                assert!(coordinate.is_zero_representation_for_test());
+            }
+            tests::record_point_zeroization();
+        }
+    }
+}
+
+impl LazyPoint {
+    fn from_extended(p: EdwardsPoint) -> Self {
+        Self {
+            x: Lazy::from_fe301(p.x),
+            y: Lazy::from_fe301(p.y),
+            z: Lazy::from_fe301(p.z),
+            t: Lazy::from_fe301(p.t),
+        }
+    }
+
+    fn canonical(self) -> EdwardsPoint {
+        EdwardsPoint {
+            x: self.x.canonical(),
+            y: self.y.canonical(),
+            z: self.z.canonical(),
+            t: self.t.canonical(),
+        }
+    }
+
+    fn double(self) -> Self {
+        DoublingTerms::new(self.x, self.y, self.z).lazy_extended()
+    }
+
+    fn add_affine(self, rhs: AffineNielsPoint) -> Self {
+        let dt_abs = self.t.mul(Lazy::from_fe301(rhs.dt_abs));
+        self.add_products(rhs.x, rhs.y, self.z, dt_abs)
+    }
+
+    fn add(self, rhs: EdwardsPoint) -> Self {
+        let zz = self.z.mul(Lazy::from_fe301(rhs.z));
+        let dt_abs = self
+            .t
+            .mul_small(EDWARDS_D_MAGNITUDE)
+            .mul(Lazy::from_fe301(rhs.t));
+        self.add_products(rhs.x, rhs.y, zz, dt_abs)
+    }
+
+    #[inline(always)]
+    fn add_products(self, rx: FieldElement, ry: FieldElement, z: Lazy, dt_abs: Lazy) -> Self {
+        let (x, y) = (self.x, self.y);
+        let (rhs_x, rhs_y) = (Lazy::from_fe301(rx), Lazy::from_fe301(ry));
+        let xx = x.mul(rhs_x);
+        let yy = y.mul(rhs_y);
+        let cross = x
+            .add_loose(y)
+            .mul(rhs_x.add_loose(rhs_y))
+            .sub_loose(xx.add_loose(yy).tighten());
+        let difference = z.add_loose(dt_abs);
+        let sum = z.sub_loose(dt_abs);
+        let twisted = yy.sub_loose(xx.mul_small(EDWARDS_A));
+
+        Self {
+            x: cross.mul(difference),
+            y: sum.mul(twisted),
+            z: difference.mul(sum),
+            t: cross.mul(twisted),
+        }
     }
 }
 
@@ -280,64 +374,13 @@ impl EdwardsPoint {
     /// folded into the sum/difference pair; `add_const` retains the original
     /// canonical formula as the independent test oracle.
     pub(crate) fn add(self, rhs: Self) -> Self {
-        let (x, y, z, t) = (
-            Lazy::from_fe301(self.x),
-            Lazy::from_fe301(self.y),
-            Lazy::from_fe301(self.z),
-            Lazy::from_fe301(self.t),
-        );
-        let (rx, ry, rz, rt) = (
-            Lazy::from_fe301(rhs.x),
-            Lazy::from_fe301(rhs.y),
-            Lazy::from_fe301(rhs.z),
-            Lazy::from_fe301(rhs.t),
-        );
-        let xx = x.mul(rx);
-        let yy = y.mul(ry);
-        let dt_abs = t.mul_small(EDWARDS_D_MAGNITUDE).mul(rt);
-        let zz = z.mul(rz);
-        let cross = x
-            .add_loose(y)
-            .mul(rx.add_loose(ry))
-            .sub_loose(xx.add_loose(yy).tighten());
-        let difference = zz.add_loose(dt_abs);
-        let sum = zz.sub_loose(dt_abs);
-        let twisted = yy.sub_loose(xx.mul_small(EDWARDS_A));
-
-        Self {
-            x: cross.mul(difference).canonical(),
-            y: sum.mul(twisted).canonical(),
-            z: difference.mul(sum).canonical(),
-            t: cross.mul(twisted).canonical(),
-        }
+        LazyPoint::from_extended(self).add(rhs).canonical()
     }
 
     /// Add an affine precomputed point using the complete mixed formula.
+    #[cfg(test)]
     pub(crate) fn add_affine(self, rhs: AffineNielsPoint) -> Self {
-        let (x, y, z, t) = (
-            Lazy::from_fe301(self.x),
-            Lazy::from_fe301(self.y),
-            Lazy::from_fe301(self.z),
-            Lazy::from_fe301(self.t),
-        );
-        let (rhs_x, rhs_y) = (Lazy::from_fe301(rhs.x), Lazy::from_fe301(rhs.y));
-        let xx = x.mul(rhs_x);
-        let yy = y.mul(rhs_y);
-        let dt_abs = t.mul(Lazy::from_fe301(rhs.dt_abs));
-        let cross = x
-            .add_loose(y)
-            .mul(rhs_x.add_loose(rhs_y))
-            .sub_loose(xx.add_loose(yy).tighten());
-        let difference = z.add_loose(dt_abs);
-        let sum = z.sub_loose(dt_abs);
-        let twisted = yy.sub_loose(xx.mul_small(EDWARDS_A));
-
-        Self {
-            x: cross.mul(difference).canonical(),
-            y: sum.mul(twisted).canonical(),
-            z: difference.mul(sum).canonical(),
-            t: cross.mul(twisted).canonical(),
-        }
+        LazyPoint::from_extended(self).add_affine(rhs).canonical()
     }
 
     /// Double a valid extended point with the complete dedicated formula.
@@ -436,10 +479,9 @@ impl EdwardsPoint {
 
     /// Multiply the fixed base point by a canonical secret scalar.
     ///
-    /// This is the standard EdDSA signed-radix-16 shape: 38 rows contain
-    /// `[1..8] * [256^i]B`; odd digits are accumulated, shifted by four
-    /// doublings, and followed by the even digits.  Every secret digit scans
-    /// all eight entries and uses conditional selection.
+    /// Signed radix 32, grouped in three columns. Row i contains
+    /// [1..16] * [2^(15i)]B. Five doublings separate adjacent columns;
+    /// each digit scans all sixteen entries using conditional assignment.
     pub(crate) fn scalar_mul_base(scalar: &Scalar) -> Self {
         let mut encoded = crate::secret::secret([0_u8; FIELD_BYTES]);
         scalar.write_canonical_bytes(&mut encoded);
@@ -462,28 +504,23 @@ impl EdwardsPoint {
     }
 
     fn scalar_mul_base_encoded(scalar: &[u8; FIELD_BYTES]) -> Self {
-        // `signed_radix16` does not propagate a carry out of the top digit, so
-        // that digit must stay within the table width even after a carry:
-        // canonical scalars have a zero top nibble, pruned scalars a one.
-        debug_assert!(scalar[FIELD_BYTES - 1] < 0x80);
-        let digits = signed_radix16(scalar);
-        let mut result = crate::secret::secret(Self::IDENTITY);
+        let digits = signed_radix32(scalar);
+        let mut result = crate::secret::secret(LazyPoint::from_extended(Self::IDENTITY));
         #[cfg(test)]
         tests::fixed_base_state_failpoint();
-        let mut digit_index = 1;
-
-        while digit_index < RADIX16_DIGITS {
-            *result = result.add_affine(select_basepoint(digit_index >> 1, digits[digit_index]));
-            digit_index += 2;
+        for column in (0..3).rev() {
+            if column != 2 {
+                *result = result.double().double().double().double().double();
+            }
+            for i in (column..RADIX32_DIGITS).step_by(3) {
+                *result = result.add_affine(select_basepoint(i / 3, digits[i]));
+                #[cfg(test)]
+                for coordinate in [result.x, result.y, result.z, result.t] {
+                    coordinate.assert_lazy_bound_for_test();
+                }
+            }
         }
-
-        *result = result.double().double().double().double();
-        digit_index = 0;
-        while digit_index < RADIX16_DIGITS {
-            *result = result.add_affine(select_basepoint(digit_index >> 1, digits[digit_index]));
-            digit_index += 2;
-        }
-        *result
+        result.canonical()
     }
 
     #[cfg(test)]
@@ -502,6 +539,15 @@ impl EdwardsPoint {
         accumulator
     }
 
+    // The independent [q] test uses the original width-8 schedule. Do not
+    // tie its 64 odd multiples to the split verification table.
+    #[cfg(test)]
+    pub(crate) fn prepare_order_table(self) -> [AffineNielsPoint; 64] {
+        let mut points = [EdwardsPoint::IDENTITY; 64];
+        fill_odd_multiples(&mut points, self);
+        batch_normalize(points)
+    }
+
     /// Return whether `[L]P` is the identity using the fixed public wNAF
     /// schedule and the caller-supplied odd-multiples table of this point.
     ///
@@ -511,7 +557,7 @@ impl EdwardsPoint {
     /// the variable-time mixed-addition path. Callers must pass the table
     /// built from this same point.
     #[cfg(test)]
-    pub(crate) fn is_prime_subgroup_with_table(&self, table: &VartimePointTable) -> Choice {
+    pub(crate) fn is_prime_subgroup_with_table(&self, table: &[AffineNielsPoint; 64]) -> Choice {
         let (leading_position, leading_digit) = PRIME_ORDER_WNAF8_DESC[0];
         debug_assert_eq!(leading_digit, 1);
         let mut accumulator = *self;
@@ -625,30 +671,44 @@ impl EdwardsPoint {
     ) -> Self {
         let base_digits = base_scalar.vartime_wnaf(BASEPOINT_WNAF_WIDTH);
         let point_digits = point_scalar.vartime_wnaf(POINT_WNAF_WIDTH);
-        let mut top = FIELD_BITS;
-
-        while top != 0 && base_digits[top] == 0 && point_digits[top] == 0 {
+        // Splitting the *digits* preserves carries across the midpoint.
+        // Entries in the upper tables already include the 2^SPLIT weight.
+        let (lo, hi) = point_table.split_at(POINT_ODD_MULTIPLES);
+        let empty = |i: usize| {
+            base_digits[i] == 0
+                && point_digits[i] == 0
+                && base_digits[i + SPLIT] == 0
+                && point_digits[i + SPLIT] == 0
+        };
+        let mut top = SPLIT - 1;
+        while top != 0 && empty(top) {
             top -= 1;
         }
-
-        // Horner evaluation from the leading nonzero position; doubling the
-        // initial identity is omitted. Positions without a digit are doubled
-        // projectively, and `T` is formed only before the next addition or
-        // for the returned point.
-        let mut result = Self::IDENTITY;
+        let mut result = LazyPoint::from_extended(Self::IDENTITY);
         loop {
-            result = vartime_add_signed(result, base_digits[top], &BASEPOINT_ODD_TABLE, false);
-            result = vartime_add_signed(result, point_digits[top], point_table, true);
+            result = add_public_digit(result, base_digits[top], &BASEPOINT_ODD_TABLE, false);
+            result = add_public_digit(
+                result,
+                base_digits[top + SPLIT],
+                &BASEPOINT_HIGH_TABLE,
+                false,
+            );
+            result = subtract_digit(result, point_digits[top], lo);
+            result = subtract_digit(result, point_digits[top + SPLIT], hi);
             if top == 0 {
-                return result;
+                return result.canonical();
             }
             top -= 1;
-            let mut projective = ProjectivePoint::from_extended(result);
-            while top != 0 && base_digits[top] == 0 && point_digits[top] == 0 {
+            let mut projective = ProjectivePoint {
+                x: result.x,
+                y: result.y,
+                z: result.z,
+            };
+            while top != 0 && empty(top) {
                 projective = projective.double();
                 top -= 1;
             }
-            result = projective.double_extended();
+            result = projective.doubling_terms().lazy_extended();
         }
     }
 
@@ -848,7 +908,7 @@ const fn build_basepoint_table() -> [AffineNielsPoint; BASEPOINT_TABLE_SIZE] {
             entry += 1;
         }
         let mut doubling = 0;
-        while doubling < 8 {
+        while doubling < 15 {
             row_base = row_base.double_const();
             doubling += 1;
         }
@@ -859,10 +919,12 @@ const fn build_basepoint_table() -> [AffineNielsPoint; BASEPOINT_TABLE_SIZE] {
 
 static BASEPOINT_TABLE: [AffineNielsPoint; BASEPOINT_TABLE_SIZE] = build_basepoint_table();
 
-const fn build_basepoint_odd_table() -> [AffineNielsPoint; BASEPOINT_ODD_MULTIPLES] {
+const fn build_basepoint_odd_table(
+    base: EdwardsPoint,
+) -> [AffineNielsPoint; BASEPOINT_ODD_MULTIPLES] {
     let mut projective = [EdwardsPoint::IDENTITY; BASEPOINT_ODD_MULTIPLES];
-    let step = EdwardsPoint::BASEPOINT.double_const();
-    projective[0] = EdwardsPoint::BASEPOINT;
+    let step = base.double_const();
+    projective[0] = base;
     let mut index = 1;
     while index < BASEPOINT_ODD_MULTIPLES {
         projective[index] = projective[index - 1].add_const(step);
@@ -872,18 +934,36 @@ const fn build_basepoint_odd_table() -> [AffineNielsPoint; BASEPOINT_ODD_MULTIPL
 }
 
 static BASEPOINT_ODD_TABLE: [AffineNielsPoint; BASEPOINT_ODD_MULTIPLES] =
-    build_basepoint_odd_table();
+    build_basepoint_odd_table(EdwardsPoint::BASEPOINT);
+
+static BASEPOINT_HIGH_TABLE: [AffineNielsPoint; BASEPOINT_ODD_MULTIPLES] = {
+    let mut point = EdwardsPoint::BASEPOINT;
+    let mut i = 0;
+    while i < SPLIT {
+        point = point.double_const();
+        i += 1;
+    }
+    build_basepoint_odd_table(point)
+};
+
+fn fill_odd_multiples(out: &mut [EdwardsPoint], point: EdwardsPoint) {
+    let step = point.double();
+    out[0] = point;
+    for i in 1..out.len() {
+        out[i] = out[i - 1].add(step);
+    }
+}
 
 fn build_vartime_odd_point_table(point: EdwardsPoint) -> VartimePointTable {
-    let mut projective = [EdwardsPoint::IDENTITY; POINT_ODD_MULTIPLES];
-    let step = point.double();
-    projective[0] = point;
-    let mut index = 1;
-    while index < POINT_ODD_MULTIPLES {
-        projective[index] = projective[index - 1].add(step);
-        index += 1;
+    let mut high = ProjectivePoint::from_extended(point);
+    for _ in 1..SPLIT {
+        high = high.double();
     }
-    batch_normalize(projective)
+    let mut points = [EdwardsPoint::IDENTITY; 2 * POINT_ODD_MULTIPLES];
+    let (lo, hi) = points.split_at_mut(POINT_ODD_MULTIPLES);
+    fill_odd_multiples(lo, point);
+    fill_odd_multiples(hi, high.double_extended());
+    points
 }
 
 const fn batch_normalize_const<const N: usize>(points: [EdwardsPoint; N]) -> [AffineNielsPoint; N] {
@@ -907,6 +987,7 @@ const fn batch_normalize_const<const N: usize>(points: [EdwardsPoint; N]) -> [Af
     output
 }
 
+#[cfg(test)]
 fn batch_normalize<const N: usize>(points: [EdwardsPoint; N]) -> [AffineNielsPoint; N] {
     let mut prefixes = [FieldElement::ONE; N];
     let mut product = FieldElement::ONE;
@@ -928,12 +1009,20 @@ fn batch_normalize<const N: usize>(points: [EdwardsPoint; N]) -> [AffineNielsPoi
     output
 }
 
-fn vartime_add_signed<const N: usize>(
-    accumulator: EdwardsPoint,
+fn subtract_digit(accumulator: LazyPoint, digit: i8, table: &[EdwardsPoint]) -> LazyPoint {
+    if digit == 0 {
+        return accumulator;
+    }
+    let addend = table[digit.unsigned_abs() as usize >> 1];
+    accumulator.add(if digit > 0 { addend.negate() } else { addend })
+}
+
+fn add_public_digit(
+    accumulator: LazyPoint,
     digit: i8,
-    table: &[AffineNielsPoint; N],
+    table: &[AffineNielsPoint],
     negate_scalar: bool,
-) -> EdwardsPoint {
+) -> LazyPoint {
     if digit == 0 {
         return accumulator;
     }
@@ -945,21 +1034,35 @@ fn vartime_add_signed<const N: usize>(
     accumulator.add_affine(addend)
 }
 
-fn signed_radix16(scalar: &[u8; FIELD_BYTES]) -> crate::secret::Secret<[i8; RADIX16_DIGITS]> {
-    let mut digits = crate::secret::secret([0_i8; RADIX16_DIGITS]);
-    let mut index = 0;
-    while index < RADIX16_DIGITS {
-        digits[index] = ((scalar[index >> 1] >> ((index & 1) << 2)) & 0x0f) as i8;
-        index += 1;
-    }
+#[cfg(test)]
+fn vartime_add_signed(
+    accumulator: EdwardsPoint,
+    digit: i8,
+    table: &[AffineNielsPoint],
+    negate_scalar: bool,
+) -> EdwardsPoint {
+    add_public_digit(
+        LazyPoint::from_extended(accumulator),
+        digit,
+        table,
+        negate_scalar,
+    )
+    .canonical()
+}
 
-    index = 0;
-    while index + 1 < RADIX16_DIGITS {
-        let carry = digits[index].wrapping_add(8) >> 4;
-        digits[index] = digits[index].wrapping_sub(carry.wrapping_shl(4));
-        digits[index + 1] = digits[index + 1].wrapping_add(carry);
-        index += 1;
+fn signed_radix32(scalar: &[u8; FIELD_BYTES]) -> crate::secret::Secret<[i8; RADIX32_DIGITS]> {
+    let mut digits = secret([0_i8; RADIX32_DIGITS]);
+    let mut carry = 0_u8;
+    for (i, digit) in digits[..RADIX32_DIGITS - 1].iter_mut().enumerate() {
+        let start = 5 * i;
+        let byte = start / 8;
+        let pair = u16::from_le_bytes([scalar[byte], scalar[byte + 1]]);
+        let value = (((pair >> (start % 8)) & 31) as u8).wrapping_add(carry);
+        carry = value.wrapping_add(16) >> 5;
+        *digit = value.wrapping_sub(carry << 5) as i8;
     }
+    // The top four bits and the incoming carry fit the last positive digit.
+    digits[RADIX32_DIGITS - 1] = (scalar[FIELD_BYTES - 1] >> 4).wrapping_add(carry) as i8;
     digits
 }
 
@@ -968,18 +1071,27 @@ fn select_basepoint(row: usize, digit: i8) -> AffineNielsPoint {
     let sign_mask = signed >> 15;
     let magnitude = (signed ^ sign_mask).wrapping_sub(sign_mask) as u8;
     let negative = Choice::from_u8_lsb((digit as u8) >> 7);
-    let mut selected = AffineNielsPoint::IDENTITY;
+    use crypto_bigint::CtAssign;
+    let words = |p: AffineNielsPoint| {
+        [
+            p.x.canonical_words(),
+            p.y.canonical_words(),
+            p.dt_abs.canonical_words(),
+        ]
+    };
+    let mut selected = words(AffineNielsPoint::IDENTITY);
     let mut entry = 0;
-
     while entry < BASEPOINT_TABLE_WIDTH {
-        selected = AffineNielsPoint::conditional_select(
-            selected,
-            BASEPOINT_TABLE[row * BASEPOINT_TABLE_WIDTH + entry],
+        let next = words(BASEPOINT_TABLE[row * BASEPOINT_TABLE_WIDTH + entry]);
+        selected.as_flattened_mut().ct_assign(
+            next.as_flattened(),
             Choice::from_u8_eq(magnitude, (entry + 1) as u8),
         );
         entry += 1;
     }
-    AffineNielsPoint::conditional_select(selected, selected.negate(), negative)
+    let [x, y, dt_abs] = selected.map(FieldElement::from_canonical_words);
+    let point = AffineNielsPoint { x, y, dt_abs };
+    AffineNielsPoint::conditional_select(point, point.negate(), negative)
 }
 
 #[cfg(test)]
@@ -1191,7 +1303,11 @@ mod tests {
         }
         // Check every compile-time fixed-base entry, not just a regenerated
         // runtime table, so a mixed old/new dt convention cannot pass.
-        for cached in BASEPOINT_TABLE {
+        for cached in BASEPOINT_TABLE
+            .into_iter()
+            .chain(BASEPOINT_ODD_TABLE)
+            .chain(BASEPOINT_HIGH_TABLE)
+        {
             check(cached);
         }
         check(AffineNielsPoint::IDENTITY);
@@ -1222,7 +1338,31 @@ mod tests {
     }
 
     #[test]
-    fn fixed_base_radix16_matches_the_generic_constant_time_ladder() {
+    fn signed_radix32_covers_all_bits_and_carry_boundaries() {
+        let mut state = 0x3010_8224_5307_9931;
+        for i in 0..(2 * FIELD_BITS + 128) {
+            let mut raw = [0_u8; FIELD_BYTES];
+            if i < FIELD_BITS {
+                raw[i / 8] = 1 << (i % 8);
+            } else if i < 2 * FIELD_BITS {
+                for bit in 0..=i - FIELD_BITS {
+                    raw[bit / 8] |= 1 << (bit % 8);
+                }
+            } else {
+                raw = core::array::from_fn(|_| splitmix64(&mut state) as u8);
+                raw[FIELD_BYTES - 1] &= 0x1f;
+            }
+            let digits = signed_radix32(&raw);
+            assert!(digits.iter().all(|d| (-16..=16).contains(d)));
+            let actual = EdwardsPoint::scalar_mul_base_encoded(&raw);
+            let expected = EdwardsPoint::BASEPOINT.scalar_mul_encoded(&raw);
+            assert!(actual.is_valid().to_bool(), "radix-32 case {i}");
+            assert!(actual.ct_eq(&expected).to_bool(), "radix-32 case {i}");
+        }
+    }
+
+    #[test]
+    fn fixed_base_radix32_matches_the_generic_constant_time_ladder() {
         for scalar_bytes in [[0_u8; FIELD_BYTES], SCALAR_12345, TEST_NONCE_SCALAR] {
             let scalar = scalar(&scalar_bytes);
             let expected = EdwardsPoint::BASEPOINT.scalar_mul(&scalar);
@@ -1272,18 +1412,18 @@ mod tests {
             }
         }
 
-        let mut odd_multiple = public;
-        let step = public.double();
-        for affine in table {
-            let accumulator = EdwardsPoint::BASEPOINT.add(odd_multiple);
-            assert!(
-                EdwardsPoint::BASEPOINT
-                    .add_affine(affine)
-                    .ct_eq(&accumulator)
-                    .to_bool(),
-                "batch-normalized affine entries must retain their odd multiple"
-            );
-            odd_multiple = odd_multiple.add(step);
+        let mut start = public;
+        for half in table.chunks_exact(POINT_ODD_MULTIPLES) {
+            let mut odd_multiple = start;
+            let step = start.double();
+            for &entry in half {
+                assert!(entry.is_valid().to_bool());
+                assert!(entry.ct_eq(&odd_multiple).to_bool());
+                odd_multiple = odd_multiple.add(step);
+            }
+            for _ in 0..SPLIT {
+                start = start.double();
+            }
         }
     }
 
@@ -1292,10 +1432,10 @@ mod tests {
     fn vartime_double_scalar_mul_reference(
         base_scalar: &Scalar,
         point_scalar: &Scalar,
-        point_table: &VartimePointTable,
+        point_table: &[AffineNielsPoint; 64],
     ) -> EdwardsPoint {
         let base_digits = base_scalar.vartime_wnaf(BASEPOINT_WNAF_WIDTH);
-        let point_digits = point_scalar.vartime_wnaf(POINT_WNAF_WIDTH);
+        let point_digits = point_scalar.vartime_wnaf(8);
         let mut result = EdwardsPoint::IDENTITY;
         let mut top = FIELD_BITS + 1;
         while top != 0 {
@@ -1349,6 +1489,36 @@ mod tests {
     }
 
     #[test]
+    fn public_split_handles_cross_window_carries_on_distinct_points() {
+        // Compare with the generic ladder, which uses neither recoding nor
+        // the prepared table. Include non-affine public inputs.
+        let mut point = EdwardsPoint::BASEPOINT;
+        for _ in 0..5 {
+            let table = point.prepare_vartime_table();
+            for bit in [64_usize, 128, SPLIT, 192, 256] {
+                let mut below = [0_u8; FIELD_BYTES];
+                for i in 0..bit {
+                    below[i / 8] |= 1 << (i % 8);
+                }
+                let mut above = [0_u8; FIELD_BYTES];
+                above[bit / 8] = 1 << (bit % 8);
+                above[0] = 3;
+                let (a, b) = (scalar(&below), scalar(&above));
+                below[0] -= 2;
+                let c = scalar(&below);
+                for (s, k) in [(&a, &b), (&b, &c), (&c, &a)] {
+                    let expected = EdwardsPoint::BASEPOINT
+                        .scalar_mul(s)
+                        .add_const(point.scalar_mul(k).negate());
+                    let actual = EdwardsPoint::vartime_double_scalar_mul_basepoint(s, k, &table);
+                    assert!(actual.is_valid().and(actual.ct_eq(&expected)).to_bool());
+                }
+            }
+            point = point.double_const().add_const(EdwardsPoint::BASEPOINT);
+        }
+    }
+
+    #[test]
     fn public_straus_matches_the_full_extended_reference_on_sparse_and_random_scalars() {
         let public = EdwardsPoint::decode_strict_subgroup(&TEST_PUBLIC_ENCODING)
             .expect("the reference public key is a strict subgroup point");
@@ -1356,6 +1526,7 @@ mod tests {
         let mut near_order = PRIME_ORDER_BYTES;
         near_order[0] -= 1;
 
+        let reference_table = public.prepare_order_table();
         let mut scalars = std::vec![
             Scalar::ZERO,
             Scalar::ONE,
@@ -1365,7 +1536,19 @@ mod tests {
         ];
         // Sparse scalars give long runs of projective doublings, a leading
         // digit at the top position and a final digit at position zero.
-        for bit in [1_usize, 7, 8, 9, 63, 64, 150, 298, 299] {
+        for bit in [
+            1_usize,
+            7,
+            8,
+            9,
+            63,
+            64,
+            SPLIT - 1,
+            SPLIT,
+            SPLIT + 1,
+            298,
+            299,
+        ] {
             let mut bytes = [0_u8; FIELD_BYTES];
             bytes[bit >> 3] |= 1 << (bit & 7);
             scalars.push(scalar(&bytes));
@@ -1383,8 +1566,11 @@ mod tests {
 
         for base_scalar in &scalars {
             for point_scalar in &scalars {
-                let expected =
-                    vartime_double_scalar_mul_reference(base_scalar, point_scalar, &table);
+                let expected = vartime_double_scalar_mul_reference(
+                    base_scalar,
+                    point_scalar,
+                    &reference_table,
+                );
                 let actual = EdwardsPoint::vartime_double_scalar_mul_basepoint(
                     base_scalar,
                     point_scalar,
@@ -1479,7 +1665,7 @@ mod tests {
             let point = EdwardsPoint::scalar_mul_base_encoded(&scalar_bytes).add(torsion[class]);
             let encoded = point.encode().expect("random point encoding");
             let decoded = EdwardsPoint::decode(&encoded).expect("random point decoding");
-            let table = decoded.prepare_vartime_table();
+            let table = decoded.prepare_order_table();
             let old = decoded
                 .is_identity()
                 .not()
@@ -1515,7 +1701,7 @@ mod tests {
         ]) {
             let decoded = EdwardsPoint::decode(&point.encode().expect("directed encoding"))
                 .expect("directed decoding");
-            let table = decoded.prepare_vartime_table();
+            let table = decoded.prepare_order_table();
             let old = decoded
                 .is_identity()
                 .not()
@@ -1574,7 +1760,7 @@ mod tests {
             );
             let new = point.is_prime_subgroup_decoded().to_bool();
             let old = point
-                .is_prime_subgroup_with_table(&point.prepare_vartime_table())
+                .is_prime_subgroup_with_table(&point.prepare_order_table())
                 .to_bool();
             assert_eq!(new, case["in_4E"].as_bool().expect("in 4E"), "{label}");
             assert_eq!(
@@ -1693,7 +1879,7 @@ mod tests {
 
         for point in candidates {
             // Table construction must be total for every decodable point.
-            let table = point.prepare_vartime_table();
+            let table = point.prepare_order_table();
             let fast = point.is_prime_subgroup_with_table(&table).to_bool();
             let reference = point.is_prime_subgroup().to_bool();
             assert_eq!(

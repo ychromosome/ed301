@@ -16,6 +16,9 @@
 #include <openssl/x509_vfy.h>
 
 #include "harness_common.h"
+#ifdef ED301_COMPOSITE_TEST
+# include "../provider/include/ed301_composite.h"
+#endif
 
 static inline size_t ed301v2_bit_string_length(const ASN1_BIT_STRING *value)
 {
@@ -101,6 +104,10 @@ static inline int ed301v2_pki_certificate_is_exact(const X509 *certificate)
 
     if (certificate == NULL)
         return 0;
+#ifdef ED301_COMPOSITE_TEST
+    if (!ed301_composite_key_usage_ok(certificate))
+        return 0;
+#endif
     X509_get0_signature(&signature, &outer, certificate);
     tbs = X509_get0_tbs_sigalg(certificate);
     return signature != NULL

@@ -4,11 +4,11 @@
 
 Runs against an installed OpenSSL (default prefix /usr). From the repository root:
 
-    python3 -I provider-tests/run.py [--openssl-prefix /usr] [--workdir DIR]
+    python3 -I provider-tests/run.py [--openssl-prefix /usr] [--workdir DIR] [--ed301-bmi]
 
 Steps: provider profile-header and fixture checks, the build_support.rs
 regression test (also runnable alone: python3 -I provider-tests/test_build_support.py),
-provider Rust unit tests, nine provider builds copied to DIR/modules, the C
+provider Rust unit tests, ten provider builds copied to DIR/modules, the C
 harnesses with their argument/environment variants, and two negative controls.
 CARGO_HOME is taken from the environment if set. Cargo needs registry access.
 
@@ -32,7 +32,21 @@ MANIFEST = ROOT / "provider/Cargo.toml"
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument("--openssl-prefix", type=Path, default=Path("/usr"))
 parser.add_argument("--workdir", type=Path)
+parser.add_argument("--ed301-bmi", action="store_true",
+                    help="test separate x86-64 BMI1+BMI2 builds of ed-normal and ed-tls only")
 args = parser.parse_args()
+
+if args.ed301_bmi:
+    if args.workdir is not None and args.workdir.exists() and any(args.workdir.iterdir()):
+        parser.error("--ed301-bmi needs a fresh work directory")
+    # Query host capabilities only. The build below never uses target-cpu=native.
+    host = subprocess.check_output(
+        ["/usr/bin/rustc", "--print", "cfg", "-Ctarget-cpu=native"],
+        text=True, env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"})
+    required = {'target_arch="x86_64"', 'target_feature="bmi1"', 'target_feature="bmi2"'}
+    if not required.issubset(host.splitlines()):
+        parser.error("--ed301-bmi requires an x86-64 host with BMI1 and BMI2")
+    print("Nonportable BMI1+BMI2 test build: ed-normal and ed-tls only", flush=True)
 
 prefix = args.openssl_prefix.resolve()
 include = prefix / "include"
@@ -87,7 +101,7 @@ def step(name, command, env=clean, expect_failure=False):
 
 
 python = [sys.executable, "-I", "-B"]
-for profile in ("ed301", "x301"):
+for profile in ("ed301", "x301", "composite"):
     step("profile-header-" + profile, python + [ROOT / "tools/generate_provider_profiles.py", profile,
          "--check", ROOT / "provider/common" / f"generated_{profile}_profile.h"])
 step("build-support-test", python + [TESTS / "test_build_support.py"])
@@ -107,6 +121,7 @@ variants = [
     ("ed-normal", "ed301-eddsa-provider", "", "ed301_eddsa_v2", "ed301_eddsa_v2"),
     ("ed-pki", "ed301-eddsa-provider", "pki-experiment", "ed301_eddsa_v2", "ed301_eddsa_v2_pki_test"),
     ("ed-tls", "ed301-eddsa-provider", "tls-experiment", "ed301_eddsa_v2", "ed301_eddsa_v2_tls"),
+    ("composite", "ed301-eddsa-provider", "composite-mldsa87", "ed301_eddsa_v2", "ed301_mldsa87"),
     ("ed-collider", "ed301-eddsa-provider", "tls-collider", "ed301_eddsa_v2", "ed301_eddsa_v2_tls_collider"),
     ("ed-failpoint", "ed301-eddsa-provider", "test-failpoint", "ed301_eddsa_v2", "ed301_eddsa_v2_failpoint"),
     ("x-normal", "x301-provider", "", "x301_v2", "x301_v2"),
@@ -116,7 +131,10 @@ variants = [
 ]
 for variant, package, feature, library, module in variants:
     command = cargo + ["build", "--manifest-path", MANIFEST, "--release", "--locked", "-p", package]
-    step("build-" + variant, command + (["--features", feature] if feature else []), build_env)
+    env = build_env
+    if args.ed301_bmi and variant in ("ed-normal", "ed-tls"):
+        env = dict(build_env, RUSTFLAGS="-Ctarget-feature=+bmi1,+bmi2")
+    step("build-" + variant, command + (["--features", feature] if feature else []), env)
     destination = modules / (module + ".so")
     destination.unlink(missing_ok=True)
     shutil.copy2(work / "target/release" / f"lib{library}.so", destination)
@@ -154,6 +172,9 @@ def compile_harness(name, source, extra=(), rpath=True):
 
 for name in ed_harnesses:
     compile_harness(name, TESTS / f"{name}.c")
+compile_harness("provider_composite", TESTS / "provider_composite.c", ["-DED301_COMPOSITE_TEST"])
+for kind in ("tls", "pki", "tls_tcp", "password_policy", "oid_collision"):
+    compile_harness("composite_" + kind, TESTS / f"provider_{kind}.c", ["-DED301_COMPOSITE_TEST"])
 for name in x_harnesses:
     compile_harness(name, TESTS / f"x301/{name}.c")
 # Four ed301 harnesses double as X301 codec/RAND tests when built with -DX301_CODEC_TEST.
@@ -186,12 +207,23 @@ step("run-x301-inert-hooks", [bin_dir / "provider_x301_contract", modules],
      dict(runtime, X301_V2_PROVIDER_FAILPOINT_MODE="inert"))
 for group in ("X301", "X301MLKEM1024"):
     step("run-ed-tls-" + group, [bin_dir / "provider_tls"], dict(runtime, ED301V2_TLS_GROUP=group))
+step("run-composite", [bin_dir / "provider_composite"], dict(runtime, ED301_TEST_EXPORT_CONTEXT="1"))
+step("run-composite-context-oracle", python + [TESTS / "composite_oracle.py", prefix / "bin/openssl",
+     "--context-log", work / "logs/run-composite.log"], runtime)
+step("run-composite-oracle", python + [TESTS / "composite_oracle.py", prefix / "bin/openssl"], runtime)
+step("run-composite-tls", [bin_dir / "composite_tls"], dict(runtime, ED301_TEST_EXPORT_CV="1"))
+step("run-composite-tls-oracle", python + [TESTS / "composite_oracle.py", prefix / "bin/openssl",
+     "--tls-log", work / "logs/run-composite-tls.log"], runtime)
+step("run-composite-pki", [bin_dir / "composite_pki"], runtime)
+step("run-composite-password-policy", [bin_dir / "composite_password_policy"], runtime)
 for mode in ("free", "object-only", "exact", "occupied-oid", "occupied-name", "sigid-conflict",
              "digest-slot", "public-slot"):
     step("oid-collision-" + mode, [bin_dir / "provider_oid_collision", mode], runtime)
+    step("composite-oid-" + mode, [bin_dir / "composite_oid_collision", mode], runtime)
 for mode in ("exact-fast", "exact-stalled", "conflict"):
     step("retry-" + mode, [bin_dir / "val03_retry", mode, modules], runtime)
 step("run-provider_tls_tcp", [bin_dir / "provider_tls_tcp"], runtime)
+step("run-composite-tls-tcp", [bin_dir / "composite_tls_tcp"], runtime)
 
 # Negative control 1: a mutated signature policy must be reported as a FAIL.
 output = step("negative-policy-mutation", [bin_dir / "provider_signature"],

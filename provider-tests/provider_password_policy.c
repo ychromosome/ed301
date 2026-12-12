@@ -94,13 +94,13 @@ done:
     return result;
 }
 
-static int private_matches(PKCS8_PRIV_KEY_INFO *plain, const unsigned char expected[38])
+static int private_matches(PKCS8_PRIV_KEY_INFO *plain, const unsigned char expected[ED301V2_SEED_BYTES])
 {
     unsigned char *der = NULL;
     int length = plain == NULL ? -1 : i2d_PKCS8_PRIV_KEY_INFO(plain, &der);
-    int ok = length == 62
+    int ok = length == (int)ED301V2_PKCS8_DER_BYTES
         && CRYPTO_memcmp(der, ED301V2_PKCS8_PREFIX, sizeof(ED301V2_PKCS8_PREFIX)) == 0
-        && CRYPTO_memcmp(der + sizeof(ED301V2_PKCS8_PREFIX), expected, 38) == 0;
+        && CRYPTO_memcmp(der + sizeof(ED301V2_PKCS8_PREFIX), expected, ED301V2_SEED_BYTES) == 0;
 
     OPENSSL_clear_free(der, length > 0 ? (size_t)length : 0);
     return ok;
@@ -124,7 +124,7 @@ static void check_module(const char *module, const char *properties)
     OSSL_PROVIDER *deflt = NULL;
     OSSL_PROVIDER *provider = NULL;
     EVP_PKEY *key = NULL;
-    unsigned char seed[38] = { 1 };
+    unsigned char seed[ED301V2_SEED_BYTES] = { 1 };
     const char *formats[] = { "DER", "PEM" };
     const char *structures[] = { "PrivateKeyInfo", "EncryptedPrivateKeyInfo" };
     size_t f, s;
@@ -280,7 +280,7 @@ static void check_module(const char *module, const char *properties)
             cursor = plain_bytes;
             plain = d2i_PKCS8_PRIV_KEY_INFO(NULL, &cursor, (long)plain_length);
         }
-        ED301V2_CHECK(plain_length == 62 && private_matches(plain, seed),
+        ED301V2_CHECK(plain_length == ED301V2_PKCS8_DER_BYTES && private_matches(plain, seed),
             "explicit cipher reset recovers canonical unencrypted output");
         PKCS8_PRIV_KEY_INFO_free(plain);
         OPENSSL_clear_free(plain_bytes, plain_length);
@@ -302,7 +302,9 @@ done:
 int main(void)
 {
     ED301V2_REQUIRE_RUNTIME_BINDING();
+#ifndef ED301_COMPOSITE_TEST
     check_module(ED301V2_PKI_PROVIDER, ED301V2_PKI_PROP);
+#endif
     check_module(ED301V2_TLS_PROVIDER, ED301V2_TLS_PROP);
     return ed301v2_summary("provider_password_policy");
 }

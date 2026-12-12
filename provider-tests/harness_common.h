@@ -29,7 +29,19 @@
 
 #include "v2_generation_policy.h"
 
-#ifdef X301_CODEC_TEST
+#if defined(ED301_COMPOSITE_TEST)
+# define ED301V2_ALG "MLDSA87-Ed301-SHAKE256"
+# define ED301V2_OID_TEXT "1.3.6.1.4.1.66282.301.7"
+# define ED301V2_PROVIDER "ed301_mldsa87"
+# define ED301V2_PROP "provider=ed301_mldsa87"
+# define ED301V2_TLS_PROVIDER ED301V2_PROVIDER
+# define ED301V2_TLS_PROP ED301V2_PROP
+# define ED301V2_PKI_PROVIDER ED301V2_PROVIDER
+# define ED301V2_PKI_PROP ED301V2_PROP
+# define ED301V2_SEED_BYTES ((size_t)70)
+# define ED301V2_PUB_BYTES ((size_t)2630)
+# define ED301V2_SIG_BYTES ((size_t)4703)
+#elif defined(X301_CODEC_TEST)
 # define ED301V2_ALG "X301"
 # define ED301V2_OID_TEXT "1.3.6.1.4.1.66282.301.6"
 # define ED301V2_PROVIDER "x301_v2"
@@ -54,9 +66,11 @@
 #define ED301V2_TLS_COLLIDER_PROVIDER "ed301_eddsa_v2_tls_collider"
 #define ED301V2_TLS_COLLIDER_PROP "provider=ed301_eddsa_v2_tls_collider"
 #endif
+#ifndef ED301_COMPOSITE_TEST
 #define ED301V2_SEED_BYTES ((size_t)38)
 #define ED301V2_PUB_BYTES ((size_t)38)
 #define ED301V2_SIG_BYTES ((size_t)76)
+#endif
 
 #define ED301V2_CALLER_SENTINEL_A ((unsigned int)0x2d01)
 #define ED301V2_CALLER_SENTINEL_B ((unsigned int)0x2d02)
@@ -244,6 +258,8 @@ static inline int ed301v2_provider_requires_test_registry(
     /* X301 is not a signature algorithm and needs no process SIGID. */
     (void)provider_name;
     return 0;
+#elif defined(ED301_COMPOSITE_TEST)
+    return provider_name != NULL && strcmp(provider_name, ED301V2_PROVIDER) == 0;
 #else
     return provider_name != NULL
         && (strcmp(provider_name, ED301V2_PKI_PROVIDER) == 0
@@ -438,6 +454,13 @@ static inline int ed301v2_runtime_tls_library_bound(void)
         ERR_clear_error();                                               \
     } while (0)
 
+/* Only for public test records and transcript digests. */
+static inline void ed301v2_print_hex(FILE *stream, const unsigned char *data, size_t length)
+{
+    for (size_t i = 0; i < length; i++)
+        fprintf(stream, "%02x", (unsigned int)data[i]);
+}
+
 static inline int ed301v2_summary(const char *name)
 {
     printf("%s: %d passed, %d failed\n", name, ed301v2_pass_count,
@@ -537,7 +560,7 @@ static inline EVP_PKEY *ed301v2_key_from_params(
 
 static inline EVP_PKEY *ed301v2_key_from_seed(
     OSSL_LIB_CTX *libctx,
-    const unsigned char seed[38])
+    const unsigned char seed[ED301V2_SEED_BYTES])
 {
     return ed301v2_key_from_params(
         libctx, EVP_PKEY_KEYPAIR, seed, ED301V2_SEED_BYTES, NULL, 0);
@@ -600,13 +623,13 @@ static inline int ed301v2_verify_message_init(
     return ok;
 }
 
-/* One-shot EVP_DigestSign; returns 1 and fills sig[76] on success. */
+/* One-shot EVP_DigestSign; the output width is bound to the profile. */
 static inline int ed301v2_digest_sign(
     OSSL_LIB_CTX *libctx,
     EVP_PKEY *pkey,
     const unsigned char *message,
     size_t message_len,
-    unsigned char sig[76])
+    unsigned char sig[ED301V2_SIG_BYTES])
 {
     EVP_MD_CTX *mctx = EVP_MD_CTX_new();
     size_t sig_len = ED301V2_SIG_BYTES;

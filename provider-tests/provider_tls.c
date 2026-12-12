@@ -21,7 +21,7 @@
  * retain every complete outgoing handshake message in one monotonic raw
  * handshake stream, with sender-indexed message records.  For each outgoing
  * CertificateVerify the stream prefix is snapshotted before that message,
- * the exact 76-byte signature vector is copied, and TLS 1.3 TBS is rebuilt as
+ * the exact profile-sized signature is copied, and TLS 1.3 TBS is rebuilt as
  * 64 spaces || the role context || NUL || the negotiated ciphersuite hash.
  * HRR is rejected (this lane intentionally has no transcript rewrite).  The
  * resulting TBS is checked through a fresh Ed301 provider EVP public-key
@@ -39,7 +39,12 @@
 #include "harness_common.h"
 #include "vectors.h"
 
-#define ED301V2_TLS_SIGALG_CODE_POINT 0xfe85
+#include "v2_tls_policy.h"
+#ifdef ED301_COMPOSITE_TEST
+# define ED301V2_TLS_SIGALG_CODE_POINT 0xfe86
+#else
+# define ED301V2_TLS_SIGALG_CODE_POINT 0xfe85
+#endif
 #define SSL3_MT_SERVER_HELLO_LOCAL 2
 #define SSL3_MT_CERTIFICATE_VERIFY_LOCAL 15
 #define MAX_EVENTS 64
@@ -221,9 +226,8 @@ static void capture_outgoing_cv(
     }
 
     valid = length == ED301V2_CV_WIRE_BYTES
-        && length >= ED301V2_CV_WIRE_BYTES
-        && bytes[1] == 0 && bytes[2] == 0 && bytes[3] == 80
-        && bytes[6] == 0 && bytes[7] == (unsigned char)ED301V2_SIG_BYTES
+        && (((size_t)bytes[1] << 16) | ((size_t)bytes[2] << 8) | bytes[3]) == length - 4
+        && (((size_t)bytes[6] << 8) | bytes[7]) == ED301V2_SIG_BYTES
         && signature_length == ED301V2_SIG_BYTES;
 
     capture = &trace->captures[trace->capture_count++];
@@ -711,16 +715,21 @@ static int provider_verify_cv(X509 *certificate, const CV_CAPTURE *capture)
         ok = ed301v2_triple_accepts(tls_libctx, public_key, public_key_length,
             capture->tbs, capture->tbs_length, capture->signature,
             ED301V2_SIG_BYTES);
+#ifdef ED301_COMPOSITE_TEST
+    /* Public data from ephemeral test credentials only. Let the independent
+     * framing oracle check both components of actual CertificateVerify. */
+    if (ok && getenv("ED301_TEST_EXPORT_CV") != NULL) {
+        fprintf(stdout, "COMPOSITE_CV %c ", capture->sender);
+        ed301v2_print_hex(stdout, public_key, public_key_length);
+        fputc(' ', stdout);
+        ed301v2_print_hex(stdout, capture->tbs, capture->tbs_length);
+        fputc(' ', stdout);
+        ed301v2_print_hex(stdout, capture->signature, ED301V2_SIG_BYTES);
+        fputc('\n', stdout);
+    }
+#endif
     EVP_PKEY_free(certificate_key);
     return ok;
-}
-
-static void print_hash(FILE *stream, const unsigned char *digest, size_t length)
-{
-    size_t index;
-
-    for (index = 0; index < length; index++)
-        fprintf(stream, "%02x", (unsigned int)digest[index]);
 }
 
 static void log_cv_capture(
@@ -737,17 +746,17 @@ static void log_cv_capture(
         capture->transcript_length_before, capture->sender_bytes_before,
         capture->sender_message_count_before,
         digest_name != NULL ? digest_name : "unknown");
-    print_hash(stdout, capture->negotiated_transcript_hash,
+    ed301v2_print_hex(stdout, capture->negotiated_transcript_hash,
         capture->negotiated_transcript_hash_length);
     fputs(" transcript_sha256=", stdout);
-    print_hash(stdout, capture->transcript_sha256, SHA256_DIGEST_LENGTH);
+    ed301v2_print_hex(stdout, capture->transcript_sha256, SHA256_DIGEST_LENGTH);
     fputs(" sender_transcript_sha256=", stdout);
-    print_hash(stdout, capture->sender_transcript_sha256,
+    ed301v2_print_hex(stdout, capture->sender_transcript_sha256,
         SHA256_DIGEST_LENGTH);
     fputs(" tbs_sha256=", stdout);
-    print_hash(stdout, capture->tbs_sha256, SHA256_DIGEST_LENGTH);
+    ed301v2_print_hex(stdout, capture->tbs_sha256, SHA256_DIGEST_LENGTH);
     fputs(" signature_sha256=", stdout);
-    print_hash(stdout, capture->signature_sha256, SHA256_DIGEST_LENGTH);
+    ed301v2_print_hex(stdout, capture->signature_sha256, SHA256_DIGEST_LENGTH);
     fprintf(stdout, " provider_verify=%d\n", capture->provider_verified);
 }
 
@@ -906,6 +915,11 @@ static int run_tls(
         goto done;
 
     stage = "sigalgs";
+#ifdef ED301_COMPOSITE_TEST
+    if (!options->force_tls12 && (!ed301_composite_tls13(server_ctx)
+            || !ed301_composite_tls13(client_ctx)))
+        goto done;
+#endif
     if (options->client_sigalgs != NULL
             && SSL_CTX_set1_sigalgs_list(client_ctx,
                 options->client_sigalgs) != 1)
@@ -1017,6 +1031,9 @@ static int sni_switch_callback(SSL *ssl, int *alert, void *argument)
 static int configure_tls13_context(SSL_CTX *context)
 {
     return context != NULL
+#ifdef ED301_COMPOSITE_TEST
+        && SSL_CTX_set1_sigalgs_list(context, ED301_COMPOSITE_SIGALGS) == 1
+#endif
         && SSL_CTX_set_min_proto_version(context, TLS1_3_VERSION) == 1
         && SSL_CTX_set_max_proto_version(context, TLS1_3_VERSION) == 1
         && SSL_CTX_set1_groups_list(context, tls_group_name) == 1;
@@ -1122,6 +1139,10 @@ int main(void)
     TLS_OUTCOME outcome;
     const char *requested_group = getenv("ED301V2_TLS_GROUP");
 
+#ifdef ED301_COMPOSITE_TEST
+    requested_group = ED301_COMPOSITE_GROUPS;
+#endif
+
     if (requested_group != NULL) {
         if (strcmp(requested_group, "X301") == 0) {
             tls_group_name = "X301";
@@ -1172,6 +1193,21 @@ int main(void)
         "leaf certificates (CA:FALSE, digitalSignature, EKU, SAN)");
     if (server_cert == NULL || client_cert == NULL)
         goto cleanup;
+
+#ifdef ED301_COMPOSITE_TEST
+    {
+        SSL_CTX *strict = SSL_CTX_new_ex(tls_libctx, NULL, TLS_server_method());
+        if (strict != NULL)
+            SSL_CTX_set_security_level(strict, 4);
+        ERR_clear_error();
+        int rejected = strict != NULL && SSL_CTX_use_certificate(strict, server_cert) != 1;
+        ED301V2_CHECK(EVP_PKEY_get_security_bits(server_key) == 149
+                && rejected && ERR_GET_REASON(ERR_peek_last_error()) == SSL_R_EE_KEY_TOO_SMALL,
+            "OpenSSL security level 4 rejects the 149-bit composite certificate");
+        SSL_CTX_free(strict);
+        ERR_clear_error();
+    }
+#endif
 
     {
         SSL_CTX *mismatch = SSL_CTX_new_ex(tls_libctx, NULL, TLS_server_method());
@@ -1453,6 +1489,24 @@ int main(void)
             && strstr(outcome.error_reason, "signature") != NULL,
         "handshake fails without a common signature scheme "
         "(reason: %s)", outcome.error_reason);
+
+#ifdef ED301_COMPOSITE_TEST
+    {
+        /* Having both standalone algorithms available is not equivalent to
+         * offering the composite. Require this to fail during negotiation. */
+        OSSL_PROVIDER *standalone = curve301_v2_load_checked(tls_libctx,
+            "ed301_eddsa_v2_tls");
+        memset(&options, 0, sizeof(options));
+        options.client_sigalgs = "mldsa87:ed301_eddsa_v2";
+        ED301V2_CHECK(standalone != NULL
+                && run_tls(ca_cert, server_cert, server_key, NULL, NULL,
+                    &options, &outcome) == 1
+                && !outcome.handshake_ok && strstr(outcome.error_reason, "signature") != NULL,
+            "two standalone schemes cannot substitute for the composite");
+        OSSL_PROVIDER_unload(standalone);
+        ERR_clear_error();
+    }
+#endif
 
     memset(&options, 0, sizeof(options));
     options.force_tls12 = 1;

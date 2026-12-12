@@ -8,6 +8,8 @@ use build_support::{
 
 fn main() {
     println!("cargo:rerun-if-changed=c/provider_shim.c");
+    println!("cargo:rerun-if-changed=c/composite_mldsa87.h");
+    println!("cargo:rerun-if-changed=../../common/generated_composite_profile.h");
     println!("cargo:rerun-if-changed=c/param_helpers.h");
     println!("cargo:rerun-if-changed=../../common/build_support.rs");
     println!("cargo:rerun-if-changed=../../common/param_helpers.h");
@@ -49,11 +51,13 @@ fn main() {
     let pki_experiment = env::var_os("CARGO_FEATURE_PKI_EXPERIMENT").is_some();
     let tls_experiment = env::var_os("CARGO_FEATURE_TLS_EXPERIMENT").is_some();
     let tls_collider = env::var_os("CARGO_FEATURE_TLS_COLLIDER").is_some();
-    let pki_only = pki_experiment && !tls_experiment && !tls_collider;
+    let composite = env::var_os("CARGO_FEATURE_COMPOSITE_MLDSA87").is_some();
+    let pki_only = pki_experiment && !tls_experiment && !tls_collider && !composite;
     assert!(
         usize::from(failpoint)
             + usize::from(pki_only)
             + usize::from(tls_experiment)
+            + usize::from(composite)
             + usize::from(tls_collider)
             <= 1,
         "provider artifact features are mutually exclusive"
@@ -64,7 +68,10 @@ fn main() {
     if pki_experiment {
         build.define("ED301V2_PKI_EXPERIMENT_ARTIFACT", "1");
     }
-    if tls_experiment {
+    if composite {
+        build.define("ED301V2_COMPOSITE_MLDSA87", "1");
+    }
+    if tls_experiment || composite {
         build.define("ED301V2_TLS_EXPERIMENT_ARTIFACT", "1");
     }
     if tls_collider {

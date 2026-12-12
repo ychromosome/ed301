@@ -12,6 +12,7 @@
 #include <stdint.h>
 
 #include "harness_common.h"
+#include "reinit_contract.h"
 #include "vectors.h"
 
 static const unsigned char ED301V2_EXPECTED_ALGORITHM_ID[15] = {
@@ -580,6 +581,7 @@ int main(void)
                     ED301V2_SIG_BYTES, tc->message, tc->message_len) == 1,
             "DigestVerify succeeds after NULL-key reinit");
 
+        check_reinit_contract(libctx, pkey);
         EVP_MD_CTX_free(verify_context);
         EVP_MD_CTX_free(sign_context);
         EVP_PKEY_free(pkey);

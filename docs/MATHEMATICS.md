@@ -61,7 +61,7 @@ curve has a single point of order two, `u = 0`.
 | --- | --- | --- |
 | Prime subgroup | `q`, 300 bits | `q_t`, 299 bits |
 | Cofactor | 4 | 4 |
-| Pollard rho, negation map (`log2 √(πq/4)`) | ≈ 2^149.3 | ≈ 2^149.3 |
+| Pollard rho with negation, expected group operations | ≈ 2^149.3 | ≈ 2^149.3 |
 | Embedding degree | `(q − 1)/4` | `(q_t − 1)/2` |
 | Anomalous | no | no |
 
@@ -115,8 +115,8 @@ result, whose SHA-256 is recorded in the parameter file) and
 `audit_c246492.txt` (the PARI audit of the winning candidate). The rule text
 `REGELDATEI_ED301-v2.md` is in German and binding as signed.
 
-No counter below 907 (that is, `s ∈ [1, 906]`, including `a = 1`) satisfies the
-rule either, so the starting offset skips no simpler candidate.
+No integer `s` from 1 to 906 yields an `a = s²` that meets the same criteria.
+The signed search starts at `s = 907`, corresponding to `c = 0`.
 
 ## Base point
 

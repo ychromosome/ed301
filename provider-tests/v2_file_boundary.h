@@ -17,7 +17,8 @@ static inline int ed301v2_file_plain_der_is_exact(
     const unsigned char *prefix = is_public ? ED301V2_SPKI_PREFIX : ED301V2_PKCS8_PREFIX;
     size_t prefix_length = is_public ? sizeof(ED301V2_SPKI_PREFIX) : sizeof(ED301V2_PKCS8_PREFIX);
 
-    return der != NULL && length == prefix_length + 38
+    return der != NULL && length == prefix_length
+        + (is_public ? ED301V2_PUB_BYTES : ED301V2_SEED_BYTES)
         && CRYPTO_memcmp(der, prefix, prefix_length) == 0;
 }
 

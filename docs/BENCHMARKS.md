@@ -1,6 +1,10 @@
 # Benchmarks
 
-Measured on 2026-10-19 from this source tree: AMD Ryzen 9 5950X, x86-64,
+The tables below predate the current fixed-base and verification tables.
+For a new build, use the [reproduction commands](#reproducing) and report
+the exact source, compiler, CPU, module variant and message length.
+
+Historical standalone measurements from 2026-10-19: AMD Ryzen 9 5950X, x86-64,
 Fedora 45 (kernel 7.2.11), rustc 1.99.1, OpenSSL 4.0.3, libsodium 1.0.22,
 governor `powersave`,
 boost unchanged, other host load not excluded. The Rust cores and provider
@@ -14,9 +18,7 @@ per-call latency percentiles.
 
 ## Rust core
 
-libsodium is the optimized Ed25519/X25519 reference: 64-bit field
-arithmetic, and x86-64 assembly for X25519. There is no comparable Ed448
-library; OpenSSL's Ed448 below is Mike Hamburg's Goldilocks code.
+The native comparison uses libsodium for Ed25519 and X25519.
 
 | Operation | Ed301 / X301 | Ed25519 / X25519 (libsodium) |
 | --- | ---: | ---: |
@@ -28,8 +30,9 @@ library; OpenSSL's Ed448 below is Mike Hamburg's Goldilocks code.
 | X shared secret | 57.7 (57.6) | 23.1 (23.1) |
 | X public-key import | 0.005 (0.005) | – |
 
-libsodium is about twice as fast throughout, although Ed301 signs and
-verifies with a prepared key: libsodium hashes the seed on every signature
+The Rust operations took 1.9 times as long for signing, 1.7 times as long for
+verification and 2.5 times as long for shared-secret derivation as libsodium.
+Ed301 signs and verifies with a prepared key. libsodium hashes the seed on every signature
 and decodes the public key on every verification. Ed301 public-key import
 includes the full prime-order subgroup check and builds the verification
 table; libsodium's `crypto_core_ed25519_is_valid_point` checks the encoding,
@@ -39,12 +42,9 @@ shared-secret computation.
 
 ## OpenSSL EVP
 
-The same measurement through the EVP API, with the provider modules of this
-tree. Ed25519, Ed448, X25519 and X448 are OpenSSL's built-in implementations
-and serve as reference points. OpenSSL computes Ed25519 and the X25519 public
-key with the 32-bit ref10 field arithmetic and the X25519 shared secret with
-x86-64 assembly; that is why Ed301 is faster than OpenSSL's Ed25519 here but
-not than libsodium.
+This comparison uses the EVP API for every algorithm. Ed25519, Ed448,
+X25519 and X448 are OpenSSL's built-in implementations. The ranking in
+this build does not necessarily hold for other OpenSSL builds.
 
 | Signature | Keygen | Sign | Verify |
 | --- | ---: | ---: | ---: |
@@ -74,7 +74,12 @@ python3 -I provider-tests/run.py --workdir /tmp/ed301-provider
 python3 -I benchmarks/run.py --modules /tmp/ed301-provider/modules --workdir /tmp/ed301-bench
 ```
 
-`benchmarks/run.py` builds `rust/performance/ed301-bench`,
-`rust/performance/x301-bench`, the EVP harnesses in `benchmarks/evp/` and the
-libsodium harness in `benchmarks/native/`, then prints the tables above. Results depend on CPU, compiler, OpenSSL version and
-host load.
+`benchmarks/run.py` builds the Rust, EVP and libsodium harnesses. The
+signature comparison uses 64-byte messages. For large inputs, measure
+message sizes separately: signing processes the message twice with SHAKE256.
+
+On x86-64 hosts with BMI1 and BMI2, add `--ed301-bmi` to the provider test
+command and use a fresh work directory. Only the standalone Ed301 and Ed301
+TLS modules are rebuilt with those target features, including their Rust
+dependencies. They require both CPU features at runtime. The default build
+stays portable; there is no runtime switch in the optimized modules.

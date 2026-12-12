@@ -115,6 +115,10 @@ impl Fe301 {
         Self(words)
     }
 
+    pub(crate) const fn canonical_words(self) -> [u64; LIMBS] {
+        self.0
+    }
+
     pub(crate) fn to_canonical_bytes(self) -> [u8; FIELD_BYTES] {
         let mut encoded = [0_u8; FIELD_BYTES];
         let mut index = 0;
@@ -436,7 +440,7 @@ fn reduce_small_product_unreduced(product: [u64; LIMBS + 1]) -> [u64; LIMBS] {
     ];
     let high = [(product[4] >> TOP_BITS) | (product[5] << (64 - TOP_BITS))];
     let mut reduced = [0_u64; LIMBS];
-    accumulate_fold(&low, &high, &mut reduced);
+    accumulate_fold(&low, &high, &mut reduced, FOLD_301);
     reduced
 }
 
@@ -461,8 +465,22 @@ pub(crate) struct Fe301Lazy([u64; LIMBS]);
 pub(crate) struct Fe301LazyLinear([u64; LIMBS]);
 
 impl Fe301Lazy {
-    /// Select a whole bounded representation without input-dependent branches.
-    #[allow(dead_code, reason = "shared source: used by the X301 lazy ladder")]
+    /// RFC 7748 conditional swap over the five limbs. Derive a single
+    /// full-word mask with the same CtAssign primitive as field selection.
+    #[allow(dead_code, reason = "shared source: used by the X301 ladder")]
+    #[inline(always)]
+    pub(crate) fn conditional_swap(left: &mut Self, right: &mut Self, choice: Choice) {
+        let mut mask = 0_u64;
+        mask.ct_assign(&u64::MAX, choice);
+        for i in 0..LIMBS {
+            let swap = mask & (left.0[i] ^ right.0[i]);
+            left.0[i] ^= swap;
+            right.0[i] ^= swap;
+        }
+    }
+
+    /// Two independent selections provide the test oracle for the swap.
+    #[cfg(test)]
     #[inline(always)]
     pub(crate) fn conditional_select(when_false: Self, when_true: Self, choice: Choice) -> Self {
         let mut selected = when_false.0;
@@ -863,36 +881,21 @@ const fn reduce_wide_const(product: [u64; LIMBS * 2]) -> [u64; LIMBS] {
     conditional_subtract_modulus_const(reduce_wide_unreduced(product))
 }
 
-/// Fold a wide product into five limbs using the additive identity
-/// `2^301 = 2^89 - 907 (mod p)`.
+/// First split on a limb boundary: 2^320 = K * 2^19 (mod p), with
+/// K = 2^89 - 907. This avoids shifting five limbs across the 301-bit
+/// boundary on every product. Both folds use the same unsigned carry chain.
 ///
-/// The subtrahend-free formulation multiplies the high part by the positive
-/// two-limb constant `K = 2^89 - 907` and accumulates it onto the low part,
-/// so every carry chain is an addition with a fixed trip count. For operands
-/// below `4p < 2^303`, hence a wide product below `2^606`, the high part of
-/// the first fold is below `2^305` and fits five limbs, the first fold is
-/// below `2^301 + 2^394 < 2^395` and fits seven limbs; the remaining high part
-/// is below `2^94` and fits two limbs. The final value is below
-/// `2^301 + 2^183 < 2p`, so one conditional subtraction canonicalises it.
+/// For inputs below 4p the product is below 2^606. Its upper five limbs
+/// are below 2^286, so the first fold is below 2^320 + 2^394 < 2^395.
+/// The second split at bit 301 leaves a high part below 2^94. The result
+/// is below 2^301 + 2^183 < 2p, as required by the lazy field operations.
 #[inline(always)]
 const fn reduce_wide_unreduced(product: [u64; LIMBS * 2]) -> [u64; LIMBS] {
     debug_assert!(product[LIMBS * 2 - 1] >> 30 == 0);
-    let low = [
-        product[0],
-        product[1],
-        product[2],
-        product[3],
-        product[4] & TOP_MASK,
-    ];
-    let high = [
-        (product[4] >> TOP_BITS) | (product[5] << (64 - TOP_BITS)),
-        (product[5] >> TOP_BITS) | (product[6] << (64 - TOP_BITS)),
-        (product[6] >> TOP_BITS) | (product[7] << (64 - TOP_BITS)),
-        (product[7] >> TOP_BITS) | (product[8] << (64 - TOP_BITS)),
-        (product[8] >> TOP_BITS) | (product[9] << (64 - TOP_BITS)),
-    ];
+    let low = [product[0], product[1], product[2], product[3], product[4]];
+    let high = [product[5], product[6], product[7], product[8], product[9]];
     let mut first_fold = [0_u64; 7];
-    accumulate_fold(&low, &high, &mut first_fold);
+    accumulate_fold(&low, &high, &mut first_fold, FOLD_320);
 
     let second_low = [
         first_fold[0],
@@ -906,7 +909,7 @@ const fn reduce_wide_unreduced(product: [u64; LIMBS * 2]) -> [u64; LIMBS] {
         (first_fold[5] >> TOP_BITS) | (first_fold[6] << (64 - TOP_BITS)),
     ];
     let mut reduced = [0_u64; 5];
-    accumulate_fold(&second_low, &second_high, &mut reduced);
+    accumulate_fold(&second_low, &second_high, &mut reduced, FOLD_301);
     reduced
 }
 
@@ -914,6 +917,9 @@ const fn reduce_wide_unreduced(product: [u64; LIMBS * 2]) -> [u64; LIMBS] {
 const FOLD_CONSTANT_LOW: u64 = parameters::FOLD_LOW;
 /// High limb of the positive fold constant K from the approved modulus.
 const FOLD_CONSTANT_HIGH: u64 = parameters::FOLD_HIGH;
+const FOLD_301: u128 = ((FOLD_CONSTANT_HIGH as u128) << 64) | FOLD_CONSTANT_LOW as u128;
+const FOLD_320: u128 = FOLD_301 << (64 - TOP_BITS);
+const _: () = assert!(FOLD_320 >> (64 - TOP_BITS) == FOLD_301);
 
 // Bind K to the modulus, K = 2^301 - p, and to its generated sparse form
 // 2^(64 + FOLD_SHIFT) - FOLD_SUBTRAHEND.
@@ -926,7 +932,7 @@ const _: () = {
     assert!(FOLD_CONSTANT_HIGH == (1 << parameters::FOLD_SHIFT) - 1);
 };
 
-/// Compute `output = low + high * K` with addition-only carry chains.
+/// Compute `output = low + high * factor` with addition-only carry chains.
 ///
 /// Every loop bound is a compile-time constant and every carry is propagated
 /// through the full remaining width, so the instruction schedule is
@@ -936,6 +942,7 @@ const fn accumulate_fold<const HIGH: usize, const OUTPUT: usize>(
     low: &[u64],
     high: &[u64; HIGH],
     output: &mut [u64; OUTPUT],
+    factor: u128,
 ) {
     let mut index = 0;
     while index < low.len() {
@@ -946,7 +953,7 @@ const fn accumulate_fold<const HIGH: usize, const OUTPUT: usize>(
     index = 0;
     while index < HIGH {
         let accumulator =
-            output[index] as u128 + high[index] as u128 * FOLD_CONSTANT_LOW as u128 + carry as u128;
+            output[index] as u128 + high[index] as u128 * (factor as u64) as u128 + carry as u128;
         output[index] = accumulator as u64;
         carry = (accumulator >> 64) as u64;
         index += 1;
@@ -961,9 +968,8 @@ const fn accumulate_fold<const HIGH: usize, const OUTPUT: usize>(
     carry = 0;
     index = 0;
     while index < HIGH {
-        let accumulator = output[index + 1] as u128
-            + high[index] as u128 * FOLD_CONSTANT_HIGH as u128
-            + carry as u128;
+        let accumulator =
+            output[index + 1] as u128 + high[index] as u128 * (factor >> 64) + carry as u128;
         output[index + 1] = accumulator as u64;
         carry = (accumulator >> 64) as u64;
         index += 1;
@@ -1320,6 +1326,12 @@ mod tests {
         let high = Fe301Lazy(subtract_limbs(MODULUS_TIMES_TWO, [1, 0, 0, 0, 0]).0);
         for choice in [Choice::FALSE, Choice::TRUE] {
             let mut selected = Fe301Lazy::conditional_select(zero, high, choice);
+            let (mut left, mut right) = (zero, high);
+            Fe301Lazy::conditional_swap(&mut left, &mut right, choice);
+            assert_eq!(left.0, selected.0);
+            assert_eq!(right.0, Fe301Lazy::conditional_select(high, zero, choice).0);
+            Fe301Lazy::conditional_swap(&mut left, &mut right, choice);
+            assert_eq!((left.0, right.0), (zero.0, high.0));
             selected.assert_lazy_bound_for_test();
             assert_eq!(selected.0, if choice.to_bool() { high.0 } else { zero.0 });
             selected.zeroize();
@@ -1534,6 +1546,19 @@ mod tests {
                     .to_canonical_bytes()
             );
         }
+
+        // (2^151 - 1)(2^151 + 1) = 2^302 - 1. Splitting at bit 320
+        // can leave an extra p in the lazy result, but both canonical
+        // paths must return 2K - 1, just like the independent oracle.
+        let wide = multiply_wide(
+            [u64::MAX, u64::MAX, (1 << 23) - 1, 0, 0],
+            [1, 0, 1 << 23, 0, 0],
+        );
+        assert_reduced_wide(wide);
+        let value = 2 * FOLD_301 - 1;
+        let expected = [value as u64, (value >> 64) as u64, 0, 0, 0];
+        assert_eq!(reduce_wide(wide), expected);
+        assert_eq!(reduce_wide_const(wide), expected);
 
         let (four_p, carry) = add_limbs(MODULUS_TIMES_TWO, MODULUS_TIMES_TWO);
         assert_eq!(carry, 0);

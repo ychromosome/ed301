@@ -1,7 +1,6 @@
 //! Strictly encoded X301-v2 raw Diffie-Hellman core.
 //!
-//! The output is secret raw key material, not a KDF, authentication protocol
-//! or authenticated channel.
+//! Apply a KDF to the raw shared secret and authenticate the exchange.
 
 #![no_std]
 #![forbid(unsafe_code)]

@@ -412,8 +412,8 @@ int main(void)
 
             X509_REQ_get0_signature(req, &signature, &algorithm);
             ED301V2_CHECK(signature != NULL
-                    && ed301v2_bit_string_length(signature) == 76,
-                "CSR carries a 76-byte Ed301-EdDSA-v2 signature");
+                    && ed301v2_bit_string_length(signature) == ED301V2_SIG_BYTES,
+                "CSR carries exactly one profile-sized signature");
             if (algorithm != NULL) {
                 char oid_text[96] = { 0 };
 

@@ -12,17 +12,22 @@ algorithms are not standardized and not intended for production use.
 - **Ed301-EdDSA-v2:** deterministic EdDSA-style signatures with SHAKE256;
   38-byte seeds and public keys, 76-byte signatures, binary contexts of 0–255
   bytes. [Specification](specifications/Ed301-EdDSA-v2.md).
+- **MLDSA87-Ed301-SHAKE256:** separate experimental composite signature.
+  Requires **both** ML-DSA-87 and Ed301-EdDSA-v2. Uses dedicated keys, not a
+  wrapper for an existing Ed301 key. [Private profile and RFC 10073 mapping](specifications/MLDSA87-Ed301-SHAKE256.md).
 - **X301-v2:** raw Diffie–Hellman on the Montgomery form; 38-byte secrets and
   public values, strictly canonical peer inputs, a full 301-step ladder and
   mandatory all-zero rejection. [Specification](specifications/X301-v2.md).
-- **Rust cores:** `no_std`, `#![forbid(unsafe_code)]`, secret-independent
-  control flow on secret paths.
+- **Rust cores:** `no_std`, `#![forbid(unsafe_code)]`.
 - **OpenSSL providers** for OpenSSL 3.5 and 4.0: key management, signatures,
   key exchange, DER/PEM codecs and TLS 1.3, including the `X301MLKEM1024`
   hybrid with ML-KEM-1024. [Integration](docs/INTEGRATION.md).
 
-Both algorithms are classical, not post-quantum. X301 output is raw DH
-material and needs a KDF and authentication around it.
+Ed301 and raw X301 are classical, not post-quantum. X301 output is raw DH
+material and needs a KDF and authentication around it. The optional
+composite signature and the X301MLKEM1024 exchange are separate choices.
+The [explicit TLS 1.3 policy](provider/include/ed301_composite.h) selects
+both without fallback; loading a module alone does not enforce that policy.
 
 ## The curve
 
@@ -36,15 +41,15 @@ material and needs a KDF and authentication around it.
 | Twist order | `4q_t`, `q_t` prime of 299 bits |
 | Generic attack cost | about `2^149.3` group operations (Pollard rho) |
 
-The coefficient `a` is the first candidate of a published, signed selection
-rule; primality certificates, the search record and scripts to check every
-value are in [`math/`](math). See [the mathematics](docs/MATHEMATICS.md).
+The first candidate to pass the signed selection rule was `a = 247399²`
+at counter `c = 246492`. See the [certificates and verification tools](math)
+and [selection criteria](docs/MATHEMATICS.md).
 
 ## Repository layout
 
 | Path | Contents |
 | --- | --- |
-| `specifications/` | Byte-level specifications of both algorithms |
+| `specifications/` | Byte-level specifications for Ed301, X301 and the composite signature |
 | `docs/` | [Mathematics](docs/MATHEMATICS.md), [OpenSSL integration](docs/INTEGRATION.md), [benchmarks](docs/BENCHMARKS.md) |
 | `math/` | Parameter file, selection rule and search tools, certificates, verification scripts |
 | `rust/crates/` | `ed301-eddsa` (signatures) and `x301` (key exchange) |
@@ -73,16 +78,12 @@ cd ..
 # Python references
 python3 -B -m unittest discover -s tests
 
-# OpenSSL providers: nine module builds and the C test suite
+# OpenSSL providers: ten module builds, C tests and composite verification
 python3 -I provider-tests/run.py --workdir /tmp/ed301-provider
 
 # Secret-dependent branches and memory accesses, under Valgrind
 python3 -I rust/run_secret_taint.py
 ```
-
-On the current tree these run 73 Ed301 tests in each configuration, 64 X301
-tests, 32 Python tests, 111 provider build and test steps, and 562 Valgrind
-runs.
 
 Three vector sets follow external test patterns: a 1024-case signing KAT in
 the layout of libsodium's `test/default/sign.c`, Ed301 verification cases in
@@ -95,24 +96,15 @@ needs PARI/GP.
 
 ## Performance
 
-AMD Ryzen 9 5950X, one core, microseconds (median of 9 runs):
-
-| Operation | Ed301 / X301 | Ed25519 / X25519 | Ed448 / X448 |
-| --- | ---: | ---: | ---: |
-| Sign (EVP) | 24.9 | 27.8 | 162.7 |
-| Verify (EVP) | 68.0 | 77.5 | 177.4 |
-| Key exchange, derive (EVP) | 57.8 | 23.6 | 168.2 |
-
-The reference columns are OpenSSL's built-in implementations. libsodium's
-optimized Ed25519/X25519 is about twice as fast as Ed301/X301. Details and the
-method are in [benchmarks](docs/BENCHMARKS.md).
+See [benchmark commands and historical results](docs/BENCHMARKS.md).
+Compare fresh and reused keys separately: Ed301 prepares a verification
+table once per key and hashes the entire message twice when signing.
 
 ## Security notes
 
-- Secret-dependent code paths are written to be constant-time and are checked
-  with the Valgrind taint harnesses above. Whether a particular compiled
-  binary is constant-time depends on the compiler and target and is not
-  established in general.
+- The Rust cores are designed to avoid secret-dependent branches and
+  memory accesses. The [Valgrind checks](rust/README.md#security-properties)
+  cover the tested builds and inputs, not the composite provider or OpenSSL.
 - Public-key import and signature verification run in variable time on
   public data only.
 - Secret values are zeroized by their owning types; temporary copies made by

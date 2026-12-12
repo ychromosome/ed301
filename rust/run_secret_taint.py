@@ -9,9 +9,9 @@ case also runs with defined inputs as a control. From the repository root:
     python3 -I rust/run_secret_taint.py [--workdir DIR] [--jobs N]
 
 Requires valgrind and valgrind-devel. Ed301 covers public-key derivation and
-signing for every signing vector; X301 covers public-key derivation, secret
-import and shared-secret computation for the full vector corpus, including
-error cases and the 64 excluded secrets.
+signing for the signing cases in ed301-eddsa-v2.json. X301 covers the keys,
+evaluations, errors and 64 excluded secrets in x301-v2.json. This runner
+tests the Rust cores, not provider or OpenSSL code.
 """
 
 import argparse

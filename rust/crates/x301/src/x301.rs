@@ -252,9 +252,7 @@ impl Zeroize for ProjectiveOutput {
 
 #[inline(always)]
 fn swap(left: &mut Fe301Lazy, right: &mut Fe301Lazy, choice: Choice) {
-    let original = *left;
-    *left = Fe301Lazy::conditional_select(*left, *right, choice);
-    *right = Fe301Lazy::conditional_select(*right, original, choice);
+    Fe301Lazy::conditional_swap(left, right, choice);
 }
 
 #[inline(never)]

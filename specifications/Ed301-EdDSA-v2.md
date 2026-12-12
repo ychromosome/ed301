@@ -18,7 +18,8 @@ order `q`. See [the mathematics](../docs/MATHEMATICS.md) for derivations.
 
 ## Encodings
 
-All integers are little-endian, 38 bytes.
+Encoded field elements and scalars use 38 bytes in little-endian order.
+`LE(b)` interprets the entire byte string `b` as a little-endian integer.
 
 - **Field element:** an integer `0 ≤ x < p`; bits 301–303 are zero.
 - **Point:** `y` in bits 0–300, bits 301 and 302 zero, and the parity of the
@@ -82,10 +83,8 @@ require `0 ≤ S < q`. Recompute `k` and accept exactly when
 [4S]G = [4]R + [4k]A
 ```
 
-`R` need not lie in the prime-order subgroup, and `S = 0` is not rejected
-for being zero. No further `R` check, nonzero-`S` rule or fallback applies.
-An invalid equation with a torsion-bearing `R` is rejected; a valid
-cofactored equation with such an `R` is accepted.
+Do not reject `S = 0` or a torsion component in `R` solely on that basis.
+Apply the cofactored equation above.
 
 ## Identifiers and containers
 

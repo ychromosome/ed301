@@ -12,7 +12,9 @@
 
 #include "harness_common.h"
 
-#ifdef X301_CODEC_TEST
+#ifdef ED301_COMPOSITE_TEST
+# include "../provider/common/generated_composite_profile.h"
+#elif defined(X301_CODEC_TEST)
 # include "../provider/common/generated_x301_profile.h"
 # define ED301V2_PKCS8_PREFIX X301V2_PKCS8_PREFIX
 # define ED301V2_SPKI_PREFIX X301V2_SPKI_PREFIX
@@ -26,10 +28,15 @@
 #define ED301V2_SPKI_DER_BYTES \
     (sizeof(ED301V2_SPKI_PREFIX) + ED301V2_PUB_BYTES)
 
+#ifdef ED301_COMPOSITE_TEST
+_Static_assert(ED301V2_PKCS8_DER_BYTES == 92 && ED301V2_SPKI_DER_BYTES == 2654,
+    "incorrect composite key widths");
+#else
 _Static_assert(ED301V2_PKCS8_DER_BYTES == 62,
     "v2 PKCS#8 must be exactly 62 bytes");
 _Static_assert(ED301V2_SPKI_DER_BYTES == 58,
     "v2 SPKI must be exactly 58 bytes");
+#endif
 
 static inline EVP_PKEY *ed301v2_strict_der_import(
     OSSL_LIB_CTX *libctx,
@@ -41,7 +48,8 @@ static inline EVP_PKEY *ed301v2_strict_der_import(
         ? ED301V2_SPKI_PREFIX : ED301V2_PKCS8_PREFIX;
     const size_t prefix_length = is_public
         ? sizeof(ED301V2_SPKI_PREFIX) : sizeof(ED301V2_PKCS8_PREFIX);
-    const size_t expected_length = prefix_length + ED301V2_SEED_BYTES;
+    const size_t expected_length = prefix_length
+        + (is_public ? ED301V2_PUB_BYTES : ED301V2_SEED_BYTES);
 
     if (data == NULL || data_length != expected_length
             || CRYPTO_memcmp(data, prefix, prefix_length) != 0)

@@ -5,29 +5,11 @@
  * Ed301's 38-byte keys, 76-byte signatures and pure one-shot message API.
  */
 
-#include <pthread.h>
-
 #include "harness_common.h"
+#include "parallel_key.h"
 #include "vectors.h"
 
 #define LIFECYCLE_LOAD_ROUNDS 100
-#define LIFECYCLE_THREADS 4
-#define LIFECYCLE_THREAD_ROUNDS 16
-
-typedef struct lifecycle_gate_st {
-    pthread_mutex_t mutex;
-    pthread_cond_t condition;
-    int arrived;
-    int start;
-    int abort;
-} LIFECYCLE_GATE;
-
-typedef struct lifecycle_worker_st {
-    LIFECYCLE_GATE *gate;
-    OSSL_LIB_CTX *libctx;
-    EVP_PKEY *shared_key;
-    int failed;
-} LIFECYCLE_WORKER;
 
 static int lifecycle_sign_verify(
     OSSL_LIB_CTX *libctx,
@@ -267,91 +249,10 @@ done:
     return ok;
 }
 
-static int lifecycle_gate_wait(LIFECYCLE_GATE *gate)
+static int lifecycle_known_answer(const LIFECYCLE_WORKER *worker, int round)
 {
-    int proceed;
-
-    if (pthread_mutex_lock(&gate->mutex) != 0)
-        return 0;
-    gate->arrived++;
-    pthread_cond_broadcast(&gate->condition);
-    while (!gate->start && !gate->abort)
-        pthread_cond_wait(&gate->condition, &gate->mutex);
-    proceed = !gate->abort;
-    pthread_mutex_unlock(&gate->mutex);
-    return proceed;
-}
-
-static void *lifecycle_shared_key_worker(void *argument)
-{
-    LIFECYCLE_WORKER *worker = argument;
-    int round;
-
-    if (!lifecycle_gate_wait(worker->gate)) {
-        worker->failed = 1;
-        return NULL;
-    }
-    for (round = 0; round < LIFECYCLE_THREAD_ROUNDS; round++) {
-        if (!lifecycle_sign_verify(worker->libctx, worker->shared_key,
-                &POSITIVE_CASES[3])) {
-            worker->failed = 1;
-            break;
-        }
-    }
-    return NULL;
-}
-
-static int lifecycle_parallel_shared_key(
-    OSSL_LIB_CTX *libctx,
-    EVP_PKEY *shared_key)
-{
-    pthread_t threads[LIFECYCLE_THREADS];
-    LIFECYCLE_WORKER workers[LIFECYCLE_THREADS];
-    LIFECYCLE_GATE gate = {
-        PTHREAD_MUTEX_INITIALIZER,
-        PTHREAD_COND_INITIALIZER,
-        0,
-        0,
-        0
-    };
-    int created = 0;
-    int ok = 1;
-    int index;
-
-    memset(workers, 0, sizeof(workers));
-    for (index = 0; index < LIFECYCLE_THREADS; index++) {
-        workers[index].gate = &gate;
-        workers[index].libctx = libctx;
-        workers[index].shared_key = shared_key;
-        if (pthread_create(&threads[index], NULL,
-                lifecycle_shared_key_worker, &workers[index]) != 0) {
-            ok = 0;
-            break;
-        }
-        created++;
-    }
-
-    pthread_mutex_lock(&gate.mutex);
-    if (ok) {
-        while (gate.arrived < created)
-            pthread_cond_wait(&gate.condition, &gate.mutex);
-        gate.start = 1;
-    } else {
-        gate.abort = 1;
-    }
-    pthread_cond_broadcast(&gate.condition);
-    pthread_mutex_unlock(&gate.mutex);
-
-    for (index = 0; index < created; index++) {
-        if (pthread_join(threads[index], NULL) != 0
-                || workers[index].failed)
-            ok = 0;
-    }
-    if (created != LIFECYCLE_THREADS)
-        ok = 0;
-    pthread_cond_destroy(&gate.condition);
-    pthread_mutex_destroy(&gate.mutex);
-    return ok;
+    (void)round;
+    return lifecycle_sign_verify(worker->libctx, worker->shared_key, &POSITIVE_CASES[3]);
 }
 
 int main(void)
@@ -429,7 +330,7 @@ int main(void)
      * deterministic sign and verify operations in parallel.
      */
     ED301V2_CHECK(shared_key != NULL
-            && lifecycle_parallel_shared_key(libctx, shared_key),
+            && lifecycle_parallel_shared_key(libctx, shared_key, NULL, lifecycle_known_answer),
         "L5 same EVP_PKEY signs/verifies in %d threads x %d rounds",
         LIFECYCLE_THREADS, LIFECYCLE_THREAD_ROUNDS);
 

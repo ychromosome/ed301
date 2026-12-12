@@ -22,7 +22,11 @@
 #include "strict_pki.h"
 #include "v2_tls_policy.h"
 #include "../provider/common/generated_x301_profile.h"
-#include "../provider/common/generated_ed301_profile.h"
+#ifdef ED301_COMPOSITE_TEST
+# include "../provider/common/generated_composite_profile.h"
+#else
+# include "../provider/common/generated_ed301_profile.h"
+#endif
 
 #define TEST_HOST "server.v2.test.example"
 #define MAX_TRANSFER 8193
@@ -198,8 +202,8 @@ static void observe_message(int outgoing, int version, int type,
         observe_server_hello(trace, bytes, length);
     if (bytes[0] == SSL3_MT_CERTIFICATE_VERIFY) {
         trace->cv[endpoint->server][outgoing != 0]++;
-        if (length != 84 || u16(bytes + 4) != ED301V2_TLS_SIGALG_CODE_POINT
-                || u16(bytes + 6) != 76)
+        if (length != 8 + ED301V2_SIG_BYTES || u16(bytes + 4) != ED301V2_TLS_SIGALG_CODE_POINT
+                || u16(bytes + 6) != ED301V2_SIG_BYTES)
             trace->bad = 1;
     }
     if (bytes[0] == SSL3_MT_KEY_UPDATE) {
@@ -468,7 +472,11 @@ static SSL_CTX *make_context(FIXTURE *f, int server, const char *groups)
     if (SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION) != 1
             || SSL_CTX_set_max_proto_version(ctx, TLS1_3_VERSION) != 1
             || SSL_CTX_set_ciphersuites(ctx, "TLS_AES_256_GCM_SHA384") != 1
+#ifdef ED301_COMPOSITE_TEST
+            || SSL_CTX_set1_sigalgs_list(ctx, ED301_COMPOSITE_SIGALGS) != 1
+#else
             || SSL_CTX_set1_sigalgs_list(ctx, ED301V2_ALG) != 1
+#endif
             || (groups != NULL && SSL_CTX_set1_groups_list(ctx, groups) != 1)
             || SSL_CTX_set_max_send_fragment(ctx, 512) != 1
             || SSL_CTX_use_certificate(ctx,

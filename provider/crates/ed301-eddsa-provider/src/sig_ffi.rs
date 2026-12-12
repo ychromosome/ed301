@@ -338,11 +338,7 @@ pub(crate) unsafe extern "C" fn key_import(
             return 0;
         };
 
-        if raw_private.is_none() && raw_public.is_none() {
-            return 0;
-        }
-
-        if raw_private.is_none() {
+        let Some(seed) = raw_private else {
             let Some(encoded) = raw_public else {
                 return 0;
             };
@@ -360,50 +356,28 @@ pub(crate) unsafe extern "C" fn key_import(
             };
             key.public = Some(public);
             return 1;
-        }
-
-        let private = match raw_private {
-            Some(seed) => match prepare_private(seed, "key_import") {
-                Some(private) => Some(private),
-                None => return 0,
-            },
-            None => None,
         };
 
-        let supplied_public = match raw_public {
-            Some(public) => match ValidatedPublicKey::from_bytes(&public) {
-                Ok(public) => Some(public),
-                Err(_) => return 0,
-            },
-            None => None,
+        // A seed import already constructs the validated point and its
+        // canonical bytes. Require an exact match if bytes were supplied;
+        // never prepare a verifier from the caller's unchecked encoding.
+        let Some(private) = prepare_private(seed, "key_import") else {
+            return 0;
         };
-        if let Some(public) = supplied_public.as_ref()
-            && private.as_ref().is_some_and(|private| {
-                !bytes_equal(private.expanded.verifying_key_bytes(), public.as_bytes())
-            })
+        let derived = private.expanded.validated_public_key();
+        if raw_public
+            .as_ref()
+            .is_some_and(|p| !bytes_equal(derived.as_bytes(), p))
         {
             return 0;
         }
-
-        let public = match (private.as_ref(), supplied_public) {
-            (Some(_), Some(public)) | (None, Some(public)) => {
-                match Shared::try_new_at("key_import", PublicKeyMaterial::new(public)) {
-                    Some(public) => Some(public),
-                    None => return 0,
-                }
-            }
-            (Some(private), None) => {
-                match Shared::try_new_at(
-                    "key_import",
-                    PublicKeyMaterial::new(private.expanded.validated_public_key()),
-                ) {
-                    Some(public) => Some(public),
-                    None => return 0,
-                }
-            }
-            (None, None) => None,
+        let Some(public) = Shared::try_new_at("key_import", PublicKeyMaterial::new(derived)) else {
+            return 0;
         };
-        *key = V2Key { private, public };
+        *key = V2Key {
+            private: Some(private),
+            public: Some(public),
+        };
         1
     })
 }
@@ -1133,6 +1107,46 @@ mod tests {
             assert_eq!(
                 expanded.reference_count(),
                 2 + usize::from(include_private != 0)
+            );
+        }
+    }
+
+    #[test]
+    fn keypair_import_commits_both_components_together() {
+        let a = expanded_key(0x31);
+        let b = expanded_key(0x32);
+        let mut key = V2Key::default();
+        for (byte, supplied, expected, accepted) in
+            [(0x31, &a, &a, 1), (0x32, &a, &a, 0), (0x32, &b, &b, 1)]
+        {
+            let seed = [byte; SEED_BYTES];
+            let public = supplied.verifying_key_bytes();
+            // SAFETY: key is exclusively borrowed and both arrays live through the call.
+            let result = unsafe {
+                key_import(
+                    (&mut key as *mut V2Key).cast(),
+                    seed.as_ptr(),
+                    seed.len(),
+                    public.as_ptr(),
+                    public.len(),
+                )
+            };
+            assert_eq!(result, accepted);
+            let private = key.private.as_ref().unwrap();
+            let stored = key.public.as_ref().unwrap();
+            assert_eq!(stored.as_bytes(), expected.verifying_key_bytes());
+            assert_eq!(private.expanded.verifying_key_bytes(), stored.as_bytes());
+            let signature = private.expanded.sign(b"keypair import").unwrap();
+            assert!(
+                stored
+                    .prepare()
+                    .unwrap()
+                    .verify(b"keypair import", &signature)
+            );
+            // SAFETY: the initialized key remains live for this consistency check.
+            assert_eq!(
+                unsafe { key_validate((&key as *const V2Key).cast(), 1, 1) },
+                1
             );
         }
     }

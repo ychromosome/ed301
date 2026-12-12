@@ -28,13 +28,11 @@ int main(int argc, char **argv)
     OSSL_LIB_CTX *libctx = OSSL_LIB_CTX_new();
     OSSL_PROVIDER *deflt = libctx == NULL ? NULL
         : OSSL_PROVIDER_load(libctx, "default");
-    OSSL_PROVIDER *ordinary;
     OSSL_PROVIDER *v2;
     const char *mode = argc > 1 ? argv[1] : "";
     int expect_preflight_success = 0;
     int expect_load_success = 0;
     int prepared = 0;
-    int queue_ok;
 
     if (deflt == NULL) {
         fprintf(stderr, "default provider load failed\n");
@@ -110,9 +108,10 @@ int main(int argc, char **argv)
     ED301V2_CHECK(ed301v2_registry_preflight_ok() == expect_preflight_success,
         "%s: host preflight classifies the registry", mode);
 
+#ifndef ED301_COMPOSITE_TEST
     ed301v2_seed_error_sentinel();
-    ordinary = ed301v2_load_named(libctx, NULL, ED301V2_PROVIDER);
-    queue_ok = ed301v2_queue_is_sentinel_only();
+    OSSL_PROVIDER *ordinary = ed301v2_load_named(libctx, NULL, ED301V2_PROVIDER);
+    int queue_ok = ed301v2_queue_is_sentinel_only();
     ED301V2_CHECK(ordinary != NULL,
         "%s: ordinary signature-only provider ignores global OID state",
         mode);
@@ -127,6 +126,7 @@ int main(int argc, char **argv)
         EVP_SIGNATURE_free(algorithm);
         OSSL_PROVIDER_unload(ordinary);
     }
+#endif
 
     v2 = OSSL_PROVIDER_load(libctx, ED301V2_TLS_PROVIDER);
     if (expect_load_success) {

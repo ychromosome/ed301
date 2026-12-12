@@ -16,7 +16,7 @@ struct SharedInner<T> {
 /// Fallibly allocated, immutable provider state shared by keys and signature
 /// contexts. This is deliberately narrower than `Arc`: it supports only
 /// construction, immutable dereference and cloning, so key replacement keeps
-/// snapshot semantics without copying the roughly 10-KiB verification table.
+/// snapshot semantics without copying the prepared verification table.
 pub(crate) struct Shared<T> {
     inner: NonNull<SharedInner<T>>,
     marker: PhantomData<SharedInner<T>>,

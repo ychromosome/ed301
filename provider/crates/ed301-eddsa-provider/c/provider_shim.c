@@ -58,9 +58,29 @@
 #include "param_helpers.h"
 #include "provider_internal.h"
 
-#define ED301V2_SEED_BYTES ((size_t)38)
-#define ED301V2_PUBLIC_KEY_BYTES ((size_t)38)
-#define ED301V2_SIGNATURE_BYTES ((size_t)76)
+#define ED301_COMPONENT_SEED ((size_t)38)
+#define ED301_COMPONENT_PUBLIC ((size_t)38)
+#define ED301_COMPONENT_SIGNATURE ((size_t)76)
+#ifdef ED301V2_COMPOSITE_MLDSA87
+# define ML87_SEED_BYTES ((size_t)32)
+# define ML87_PUBLIC_BYTES ((size_t)2592)
+# define ML87_SIGNATURE_BYTES ((size_t)4627)
+# define ED301V2_SEED_BYTES (ML87_SEED_BYTES + ED301_COMPONENT_SEED)
+# define ED301V2_PUBLIC_KEY_BYTES (ML87_PUBLIC_BYTES + ED301_COMPONENT_PUBLIC)
+# define ED301V2_SIGNATURE_BYTES (ML87_SIGNATURE_BYTES + ED301_COMPONENT_SIGNATURE)
+# define CURVE301_DISPLAY_NAME "MLDSA87-Ed301-SHAKE256"
+# define ED301V2_PROFILE_NAME CURVE301_DISPLAY_NAME
+# define ED301V2_TLS_NAME "mldsa87_ed301_shake256"
+# include "../../../common/generated_composite_profile.h"
+#else
+# define ED301V2_SEED_BYTES ED301_COMPONENT_SEED
+# define ED301V2_PUBLIC_KEY_BYTES ED301_COMPONENT_PUBLIC
+# define ED301V2_SIGNATURE_BYTES ED301_COMPONENT_SIGNATURE
+# define CURVE301_DISPLAY_NAME "Ed301-EdDSA"
+# define ED301V2_PROFILE_NAME "Ed301-EdDSA-v2"
+# define ED301V2_TLS_NAME "ed301_eddsa_v2"
+# include "../../../common/generated_ed301_profile.h"
+#endif
 #define ED301V2_MAX_CONTEXT_BYTES ((size_t)255)
 #define ED301V2_PKCS8_SALT_BYTES ((size_t)16)
 #define ED301V2_BITS 301
@@ -71,15 +91,18 @@
  * The TLS variant verifies the process OID/SIGID after registration.
  * Its private-use SignatureScheme is distinct from historical generations.
  */
-#include "../../../common/generated_ed301_profile.h"
 
 #define CURVE301_PROVIDER_CONTEXT ED301V2_PROVIDER_CONTEXT
 #define CURVE301_KEY ED301V2_KEY
-#define CURVE301_SECURITY_BITS ED301V2_SECURITY_BITS
+#ifdef ED301V2_COMPOSITE_MLDSA87
+/* Request full DRBG strength without claiming 256 bits for the profile. */
+# define CURVE301_SECURITY_BITS 256
+#else
+# define CURVE301_SECURITY_BITS ED301V2_SECURITY_BITS
+#endif
 #define CURVE301_SEED_BYTES ED301V2_SEED_BYTES
 #define CURVE301_PUBLIC_KEY_BYTES ED301V2_PUBLIC_KEY_BYTES
 #define CURVE301_PKCS8_SALT_BYTES ((size_t)16)
-#define CURVE301_DISPLAY_NAME "Ed301-EdDSA"
 #define CURVE301_HAS_TEST_DECODER ED301V2_HAS_TEST_DECODER
 #define CURVE301_HAS_PRIVATE_KEY_DECODER ED301V2_HAS_PRIVATE_KEY_DECODER
 #define CURVE301_HAS_TEXT_ENCODER ED301V2_HAS_TEXT_ENCODER
@@ -110,7 +133,9 @@
  * Each diagnostic/private-use surface has a separate module name and
  * "provider=" property.  The ordinary module exposes no TLS capability.
  */
-#ifdef ED301V2_TEST_FAILPOINT_ARTIFACT
+#if defined(ED301V2_COMPOSITE_MLDSA87)
+# define ED301V2_PROVIDER_BASENAME "ed301_mldsa87"
+#elif defined(ED301V2_TEST_FAILPOINT_ARTIFACT)
 # define ED301V2_PROVIDER_BASENAME "ed301_eddsa_v2_failpoint"
 #elif defined(ED301V2_TLS_EXPERIMENT_ARTIFACT)
 # define ED301V2_PROVIDER_BASENAME "ed301_eddsa_v2_tls"
@@ -145,15 +170,18 @@
 # define ED301V2_HAS_TEXT_ENCODER 0
 #endif
 
-static const char ED301V2_PROVIDER_NAME[] =
-    "Ed301-EdDSA v2 Provider";
+static const char ED301V2_PROVIDER_NAME[] = CURVE301_DISPLAY_NAME " v2 Provider";
 static const char ED301V2_PROVIDER_VERSION[] = "0.2.0";
 static const char ED301V2_PROVIDER_BUILDINFO[] =
     ED301V2_PROVIDER_BASENAME "; headers: " OPENSSL_VERSION_TEXT;
-static const char ED301V2_ALGORITHM_NAME[] = "Ed301-EdDSA";
-static const char ED301V2_ALGORITHM_NAMES[] = "Ed301-EdDSA:Ed301-EdDSA-v2";
-#define ED301V2_DECODER_ALGORITHM_NAMES \
-    "Ed301-EdDSA:Ed301-EdDSA-v2:" ED301V2_OID_TEXT
+static const char ED301V2_ALGORITHM_NAME[] = CURVE301_DISPLAY_NAME;
+#ifdef ED301V2_COMPOSITE_MLDSA87
+# define ED301V2_NAMES CURVE301_DISPLAY_NAME
+#else
+# define ED301V2_NAMES CURVE301_DISPLAY_NAME ":Ed301-EdDSA-v2"
+#endif
+static const char ED301V2_ALGORITHM_NAMES[] = ED301V2_NAMES;
+#define ED301V2_DECODER_ALGORITHM_NAMES ED301V2_NAMES ":" ED301V2_OID_TEXT
 #ifdef ED301V2_TLS_EXPERIMENT_ARTIFACT
 # define ED301V2_OPERATION_ALGORITHM_NAMES \
     ED301V2_DECODER_ALGORITHM_NAMES
@@ -220,24 +248,34 @@ static int ed301v2_process_identity_is_exact(void)
 #if ED301V2_HAS_TEST_TLS_CAPABILITY
 static const char ED301V2_OID[] = ED301V2_OID_TEXT;
 static const char ED301V2_TLS_SIGALG_CAPABILITY[] = "TLS-SIGALG";
-static const char ED301V2_TLS_SIGALG_IANA_NAME[] =
-    "ed301_eddsa_v2";
+static const char ED301V2_TLS_SIGALG_IANA_NAME[] = ED301V2_TLS_NAME;
 #endif
 
 _Static_assert(
     sizeof(ED301V2_ALGORITHM_ID_DER) == 15,
     "v2 AlgorithmIdentifier must be exactly 15 bytes");
-_Static_assert(
-    sizeof(ED301V2_SPKI_PREFIX) + ED301V2_PUBLIC_KEY_BYTES == 58,
-    "v2 SPKI must be exactly 58 bytes");
-_Static_assert(
-    sizeof(ED301V2_PKCS8_PREFIX) + ED301V2_SEED_BYTES
-        == ED301V2_MAX_ENCODED_KEY_BYTES,
-    "v2 PKCS#8 must be exactly 62 bytes");
+#ifdef ED301V2_COMPOSITE_MLDSA87
+_Static_assert(sizeof(ED301V2_SPKI_PREFIX) + ED301V2_PUBLIC_KEY_BYTES == 2654
+        && sizeof(ED301V2_PKCS8_PREFIX) + ED301V2_SEED_BYTES == 92
+        && ED301V2_MAX_ENCODED_KEY_BYTES == 2654
+        && ED301V2_SIGNATURE_BYTES == 4703, "composite wire sizes");
+#else
+_Static_assert(sizeof(ED301V2_SPKI_PREFIX) + ED301V2_PUBLIC_KEY_BYTES == 58
+        && sizeof(ED301V2_PKCS8_PREFIX) + ED301V2_SEED_BYTES == 62
+        && ED301V2_MAX_ENCODED_KEY_BYTES == 62, "Ed301 wire sizes");
+#endif
 
 typedef struct ed301v2_key_st {
     ED301V2_PROVIDER_CONTEXT *provider;
     void *inner;
+#ifdef ED301V2_COMPOSITE_MLDSA87
+    /* Presence flags are owned by the Rust half; both halves commit together. */
+    unsigned char ml_seed[ML87_SEED_BYTES];
+    unsigned char ml_public[ML87_PUBLIC_BYTES];
+    /* A private key owns the ML-DSA object created during its import.
+     * The public-only selection must never retain this object. */
+    EVP_PKEY *ml_private;
+#endif
 } ED301V2_KEY;
 
 typedef struct ed301v2_gen_context_st {
@@ -247,7 +285,44 @@ typedef struct ed301v2_gen_context_st {
 typedef struct ed301v2_signature_context_st {
     ED301V2_PROVIDER_CONTEXT *provider;
     void *inner;
+#ifdef ED301V2_COMPOSITE_MLDSA87
+    EVP_PKEY *ml_key;
+    unsigned char application_context[ED301V2_MAX_CONTEXT_BYTES];
+    size_t application_length;
+    int tls;
+#endif
 } ED301V2_SIGNATURE_CONTEXT;
+
+#ifdef ED301V2_COMPOSITE_MLDSA87
+# include "composite_mldsa87.h"
+#endif
+
+/* A raw getter and every codec see exactly the same complete key. */
+static int ed301v2_get_material(const ED301V2_KEY *key, int private_part,
+    unsigned char *output)
+{
+    const ED301V2_SIGNATURE_RUST_API *rust = key->provider->rust;
+    unsigned char *ed = output;
+
+#ifdef ED301V2_COMPOSITE_MLDSA87
+    ed += private_part ? ML87_SEED_BYTES : ML87_PUBLIC_BYTES;
+#endif
+    if (private_part) {
+        if (rust->key_get_private(key->inner, ed, ED301_COMPONENT_SEED) != 1)
+            return 0;
+#ifdef ED301V2_COMPOSITE_MLDSA87
+        memcpy(output, key->ml_seed, ML87_SEED_BYTES);
+#endif
+    } else {
+        if (rust->key_get_public(key->inner, ed, ED301_COMPONENT_PUBLIC) != 1)
+            return 0;
+#ifdef ED301V2_COMPOSITE_MLDSA87
+        memcpy(output, key->ml_public, ML87_PUBLIC_BYTES);
+#endif
+    }
+    return 1;
+}
+#define CURVE301_GET_KEY_MATERIAL ed301v2_get_material
 
 enum {
     ED301V2_R_INVALID_KEY = 1,
@@ -431,7 +506,7 @@ static ED301V2_KEY *ed301v2_wrap_key(
     if (key == NULL) {
         provider->rust->key_free(inner);
         ed301v2_raise(provider, ED301V2_R_ALLOCATION_FAILURE,
-            "Ed301-EdDSA-v2 key allocation failed");
+            ED301V2_PROFILE_NAME " key allocation failed");
         return NULL;
     }
 
@@ -450,7 +525,7 @@ static void *ed301v2_key_new(void *provider_context)
     inner = provider->rust->key_new();
     if (inner == NULL) {
         ed301v2_raise(provider, ED301V2_R_ALLOCATION_FAILURE,
-            "Ed301-EdDSA-v2 key allocation failed");
+            ED301V2_PROFILE_NAME " key allocation failed");
         return NULL;
     }
     return ed301v2_wrap_key(provider, inner);
@@ -464,6 +539,9 @@ static void ed301v2_key_free(void *key_data)
     if (key == NULL)
         return;
     provider = key->provider;
+#ifdef ED301V2_COMPOSITE_MLDSA87
+    EVP_PKEY_free(key->ml_private);
+#endif
     if (provider != NULL && provider->rust != NULL && key->inner != NULL)
         provider->rust->key_free(key->inner);
     ed301v2_clear_free(provider, key, sizeof(*key));
@@ -521,6 +599,10 @@ static int ed301v2_key_import(
             || (wants_public && !wants_private && public_key == NULL))
         goto invalid;
 
+#ifdef ED301V2_COMPOSITE_MLDSA87
+    if (!composite_import(key, private_key, public_key, 0))
+        goto invalid;
+#else
     if (key->provider->rust->key_import(
             key->inner,
             wants_private ? private_key : NULL,
@@ -528,12 +610,13 @@ static int ed301v2_key_import(
             wants_public ? public_key : NULL,
             wants_public ? public_length : 0) != 1)
         goto invalid;
+#endif
 
     return 1;
 
 invalid:
     ed301v2_raise(key->provider, ED301V2_R_INVALID_KEY,
-        "invalid Ed301-EdDSA-v2 key material");
+        "invalid " ED301V2_PROFILE_NAME " key material");
     return 0;
 }
 
@@ -580,10 +663,7 @@ static int ed301v2_key_export(
     has_public = key->provider->rust->key_has(key->inner, 0, 1) == 1;
 
     if (wants_private && has_private) {
-        if (key->provider->rust->key_get_private(
-                key->inner,
-                private_key,
-                sizeof(private_key)) != 1)
+        if (!ed301v2_get_material(key, 1, private_key))
             goto cleanup;
         export_params[parameter_count++] = (OSSL_PARAM)
             OSSL_PARAM_octet_string(
@@ -592,10 +672,7 @@ static int ed301v2_key_export(
                 sizeof(private_key));
     }
     if (wants_public && has_public) {
-        if (key->provider->rust->key_get_public(
-                key->inner,
-                public_key,
-                sizeof(public_key)) != 1)
+        if (!ed301v2_get_material(key, 0, public_key))
             goto cleanup;
         export_params[parameter_count++] = (OSSL_PARAM)
             OSSL_PARAM_octet_string(
@@ -613,7 +690,7 @@ cleanup:
         key->provider->rust->cleanse(private_key, sizeof(private_key));
     if (result != 1 && key != NULL)
         ed301v2_raise(key->provider, ED301V2_R_INVALID_KEY,
-            "Ed301-EdDSA-v2 key export failed");
+            ED301V2_PROFILE_NAME " key export failed");
     return result == 1 ? 1 : 0;
 }
 
@@ -661,10 +738,7 @@ static int ed301v2_key_get_params(void *key_data, OSSL_PARAM params[])
         OSSL_PARAM_locate(params, OSSL_PKEY_PARAM_ENCODED_PUBLIC_KEY);
     if (public_param != NULL || encoded_public_param != NULL) {
         if (key->provider->rust->key_has(key->inner, 0, 1) == 1) {
-            if (key->provider->rust->key_get_public(
-                    key->inner,
-                    public_key,
-                    sizeof(public_key)) != 1
+            if (!ed301v2_get_material(key, 0, public_key)
                     || !ed301v2_param_set_optional_octet_string(
                         public_param,
                         public_key,
@@ -680,10 +754,7 @@ static int ed301v2_key_get_params(void *key_data, OSSL_PARAM params[])
     private_param = OSSL_PARAM_locate(params, OSSL_PKEY_PARAM_PRIV_KEY);
     if (private_param != NULL
             && key->provider->rust->key_has(key->inner, 1, 0) == 1) {
-        if (key->provider->rust->key_get_private(
-                key->inner,
-                private_key,
-                sizeof(private_key)) != 1
+        if (!ed301v2_get_material(key, 1, private_key)
                 || !ed301v2_param_set_optional_octet_string(
                     private_param,
                     private_key,
@@ -698,7 +769,7 @@ cleanup:
         key->provider->rust->cleanse(private_key, sizeof(private_key));
     if (result != 1 && key != NULL)
         ed301v2_raise(key->provider, ED301V2_R_INVALID_PARAMETER,
-            "Ed301-EdDSA-v2 key parameter query failed");
+            ED301V2_PROFILE_NAME " key parameter query failed");
     return result;
 }
 
@@ -728,12 +799,16 @@ static int ed301v2_key_set_params(void *key_data, const OSSL_PARAM params[])
             &public_length,
             ED301V2_PUBLIC_KEY_BYTES,
             1)
+#ifdef ED301V2_COMPOSITE_MLDSA87
+            || !composite_import(key, NULL, public_key, 1)) {
+#else
             || key->provider->rust->key_set_encoded_public(
                 key->inner,
                 public_key,
                 public_length) != 1) {
+#endif
         ed301v2_raise(key->provider, ED301V2_R_INVALID_KEY,
-            "invalid Ed301-EdDSA-v2 encoded public key");
+            "invalid " ED301V2_PROFILE_NAME " encoded public key");
         return 0;
     }
     return 1;
@@ -772,9 +847,14 @@ static int ed301v2_key_validate(
         key->inner,
         ed301v2_wants_private(selection),
         ed301v2_wants_public(selection));
+#ifdef ED301V2_COMPOSITE_MLDSA87
+    if (result == 1)
+        result = composite_validate(key, ed301v2_wants_private(selection),
+            ed301v2_wants_public(selection));
+#endif
     if (result != 1)
         ed301v2_raise(key->provider, ED301V2_R_INVALID_KEY,
-            "Ed301-EdDSA-v2 key validation failed");
+            ED301V2_PROFILE_NAME " key validation failed");
     return result;
 }
 
@@ -793,11 +873,18 @@ static int ed301v2_key_match(
             || !ed301v2_selection_supported(selection))
         return 0;
 
-    return first->provider->rust->key_match(
+    int matches = first->provider->rust->key_match(
         first->inner,
         second->inner,
         ed301v2_wants_private(selection),
         ed301v2_wants_public(selection));
+#ifdef ED301V2_COMPOSITE_MLDSA87
+    if (ed301v2_wants_private(selection))
+        matches &= CRYPTO_memcmp(first->ml_seed, second->ml_seed, ML87_SEED_BYTES) == 0;
+    if (ed301v2_wants_public(selection))
+        matches &= CRYPTO_memcmp(first->ml_public, second->ml_public, ML87_PUBLIC_BYTES) == 0;
+#endif
+    return matches;
 }
 
 static void *ed301v2_key_duplicate(const void *source_data, int selection)
@@ -816,10 +903,23 @@ static void *ed301v2_key_duplicate(const void *source_data, int selection)
         ed301v2_wants_public(selection));
     if (inner == NULL) {
         ed301v2_raise(source->provider, ED301V2_R_ALLOCATION_FAILURE,
-            "Ed301-EdDSA-v2 key duplication failed");
+            ED301V2_PROFILE_NAME " key duplication failed");
         return NULL;
     }
-    return ed301v2_wrap_key(source->provider, inner);
+    ED301V2_KEY *copy = ed301v2_wrap_key(source->provider, inner);
+#ifdef ED301V2_COMPOSITE_MLDSA87
+    if (copy != NULL && ed301v2_wants_private(selection) && source->ml_private != NULL) {
+        if (EVP_PKEY_up_ref(source->ml_private) != 1) {
+            ed301v2_key_free(copy);
+            return NULL;
+        }
+        copy->ml_private = source->ml_private;
+        memcpy(copy->ml_seed, source->ml_seed, ML87_SEED_BYTES);
+    }
+    if (copy != NULL && ed301v2_wants_public(selection))
+        memcpy(copy->ml_public, source->ml_public, ML87_PUBLIC_BYTES);
+#endif
+    return copy;
 }
 
 static const char *ed301v2_key_query_operation_name(int operation_id)
@@ -844,7 +944,7 @@ static void *ed301v2_key_gen_init(
     if (provider == NULL || provider->rust == NULL
             || !generates_keypair || !ed301v2_selection_supported(selection)) {
         ed301v2_raise(provider, ED301V2_R_INVALID_PARAMETER,
-            "invalid Ed301-EdDSA-v2 key generation parameters");
+            "invalid " ED301V2_PROFILE_NAME " key generation parameters");
         return NULL;
     }
     for (index = 0; params != NULL && params[index].key != NULL; index++) {
@@ -852,7 +952,7 @@ static void *ed301v2_key_gen_init(
         if (strcmp(params[index].key, OSSL_PKEY_PARAM_GROUP_NAME) == 0
                 || strcmp(params[index].key, OSSL_PKEY_PARAM_BITS) == 0) {
             ed301v2_raise(provider, ED301V2_R_INVALID_PARAMETER,
-                "Ed301-EdDSA-v2 key generation has a fixed group and size");
+                ED301V2_PROFILE_NAME " key generation has a fixed group and size");
             return NULL;
         }
         /* Unknown metadata has no bearing on private RAND or the key. */
@@ -861,7 +961,7 @@ static void *ed301v2_key_gen_init(
     generation = ed301v2_allocate(provider, sizeof(*generation));
     if (generation == NULL) {
         ed301v2_raise(provider, ED301V2_R_ALLOCATION_FAILURE,
-            "Ed301-EdDSA-v2 generation context allocation failed");
+            ED301V2_PROFILE_NAME " generation context allocation failed");
         return NULL;
     }
     generation->provider = provider;
@@ -880,7 +980,9 @@ static void *ed301v2_key_gen(
     ED301V2_PROVIDER_CONTEXT *provider;
     const ED301V2_SIGNATURE_RUST_API *rust;
     unsigned char seed[ED301V2_SEED_BYTES] = { 0 };
+#ifndef ED301V2_COMPOSITE_MLDSA87
     void *inner = NULL;
+#endif
     ED301V2_KEY *key = NULL;
 
     (void)progress_callback;
@@ -892,6 +994,18 @@ static void *ed301v2_key_gen(
         return NULL;
     rust = provider->rust;
 
+#ifdef ED301V2_COMPOSITE_MLDSA87
+    /* Two independent fresh draws. Never wrap an existing standalone key. */
+    if (!curve301_fill_random(provider, seed, ML87_SEED_BYTES, 1)
+            || !curve301_fill_random(provider, seed + ML87_SEED_BYTES,
+                ED301_COMPONENT_SEED, 1))
+        goto cleanup;
+    key = ed301v2_key_new(provider);
+    if (key != NULL && !composite_import(key, seed, NULL, 0)) {
+        ed301v2_key_free(key);
+        key = NULL;
+    }
+#else
     if (!curve301_fill_random(provider, seed, sizeof(seed), 1)) {
         ed301v2_raise(provider, ED301V2_R_INVALID_KEY,
             "OpenSSL private RAND failed during Ed301-EdDSA-v2 key generation");
@@ -900,16 +1014,22 @@ static void *ed301v2_key_gen(
     inner = rust->key_from_seed(seed, sizeof(seed));
     if (inner == NULL) {
         ed301v2_raise(provider, ED301V2_R_INVALID_KEY,
-            "Ed301-EdDSA-v2 key derivation failed");
+            ED301V2_PROFILE_NAME " key derivation failed");
         goto cleanup;
     }
     key = ed301v2_wrap_key(provider, inner);
     inner = NULL;
+#endif
 
 cleanup:
     rust->cleanse(seed, sizeof(seed));
+#ifdef ED301V2_COMPOSITE_MLDSA87
+    if (key == NULL)
+        ed301v2_raise(provider, ED301V2_R_INVALID_KEY, "composite key generation failed");
+#else
     if (inner != NULL)
         rust->key_free(inner);
+#endif
     return key;
 }
 
@@ -940,7 +1060,7 @@ static ED301V2_SIGNATURE_CONTEXT *ed301v2_signature_wrap_context(
     if (signature == NULL) {
         provider->rust->signature_free(inner);
         ed301v2_raise(provider, ED301V2_R_ALLOCATION_FAILURE,
-            "Ed301-EdDSA-v2 signature context allocation failed");
+            ED301V2_PROFILE_NAME " signature context allocation failed");
         return NULL;
     }
 
@@ -962,7 +1082,7 @@ static void *ed301v2_signature_new_context(
     inner = provider->rust->signature_new();
     if (inner == NULL) {
         ed301v2_raise(provider, ED301V2_R_ALLOCATION_FAILURE,
-            "Ed301-EdDSA-v2 signature context allocation failed");
+            ED301V2_PROFILE_NAME " signature context allocation failed");
         return NULL;
     }
     return ed301v2_signature_wrap_context(provider, inner);
@@ -976,6 +1096,9 @@ static void ed301v2_signature_free_context(void *signature_context)
     if (signature == NULL)
         return;
     provider = signature->provider;
+#ifdef ED301V2_COMPOSITE_MLDSA87
+    EVP_PKEY_free(signature->ml_key);
+#endif
     if (provider != NULL && provider->rust != NULL
             && signature->inner != NULL)
         provider->rust->signature_free(signature->inner);
@@ -993,15 +1116,38 @@ static void *ed301v2_signature_duplicate_context(void *signature_context)
     inner = source->provider->rust->signature_duplicate(source->inner);
     if (inner == NULL) {
         ed301v2_raise(source->provider, ED301V2_R_ALLOCATION_FAILURE,
-            "Ed301-EdDSA-v2 signature context duplication failed");
+            ED301V2_PROFILE_NAME " signature context duplication failed");
         return NULL;
     }
-    return ed301v2_signature_wrap_context(source->provider, inner);
+    ED301V2_SIGNATURE_CONTEXT *copy = ed301v2_signature_wrap_context(source->provider, inner);
+#ifdef ED301V2_COMPOSITE_MLDSA87
+    if (copy != NULL) {
+        if (source->ml_key != NULL && EVP_PKEY_up_ref(source->ml_key) != 1) {
+            ed301v2_signature_free_context(copy);
+            return NULL;
+        }
+        copy->ml_key = source->ml_key;
+        copy->tls = source->tls;
+        copy->application_length = source->application_length;
+        memcpy(copy->application_context, source->application_context,
+            source->application_length);
+    }
+#endif
+    return copy;
 }
 
 static void ed301v2_signature_reset(
     ED301V2_SIGNATURE_CONTEXT *signature)
 {
+#ifdef ED301V2_COMPOSITE_MLDSA87
+    if (signature != NULL) {
+        EVP_PKEY_free(signature->ml_key);
+        signature->ml_key = NULL;
+        signature->tls = 0;
+        signature->application_length = 0;
+        OPENSSL_cleanse(signature->application_context, sizeof(signature->application_context));
+    }
+#endif
     if (signature != NULL && signature->provider != NULL
             && signature->provider->rust != NULL
             && signature->inner != NULL)
@@ -1050,6 +1196,10 @@ static int ed301v2_signature_get_context_params(
         params, OSSL_SIGNATURE_PARAM_CONTEXT_STRING);
     if (context_parameter == NULL)
         return 1;
+#ifdef ED301V2_COMPOSITE_MLDSA87
+    context_length = signature->application_length;
+    memcpy(context, signature->application_context, context_length);
+#else
     if (signature->provider->rust->signature_get_context(
             signature->inner,
             context,
@@ -1057,6 +1207,7 @@ static int ed301v2_signature_get_context_params(
             &context_length) != 1
             || context_length > sizeof(context))
         return 0;
+#endif
     return ed301v2_param_set_optional_octet_string(
         context_parameter, context, context_length);
 }
@@ -1081,6 +1232,10 @@ static int ed301v2_is_unsupported_signature_parameter(const char *key)
         OSSL_SIGNATURE_PARAM_DETERMINISTIC,
         OSSL_SIGNATURE_PARAM_ADD_RANDOM,
         OSSL_SIGNATURE_PARAM_TEST_ENTROPY,
+#ifdef ED301V2_COMPOSITE_MLDSA87
+        OSSL_SIGNATURE_PARAM_MESSAGE_ENCODING,
+        OSSL_SIGNATURE_PARAM_MU,
+#endif
         OSSL_SIGNATURE_PARAM_SIGNATURE,
         "prehash", "streaming"
     };
@@ -1118,7 +1273,7 @@ static int ed301v2_signature_apply_params(
                         && parameter->data == NULL)) {
                 ed301v2_raise(signature->provider,
                     ED301V2_R_INVALID_PARAMETER,
-                    "Ed301-EdDSA-v2 context must be one OCTET STRING of "
+                    ED301V2_PROFILE_NAME " context must be one OCTET STRING of "
                     "at most 255 bytes");
                 return 0;
             }
@@ -1150,18 +1305,34 @@ static int ed301v2_signature_apply_params(
             }
 #endif
             ed301v2_raise(signature->provider, ED301V2_R_UNSUPPORTED_MODE,
-                "Ed301-EdDSA-v2 rejects unsupported TLS metadata");
+                ED301V2_PROFILE_NAME " rejects unsupported TLS metadata");
             return 0;
         }
         if (ed301v2_is_unsupported_signature_parameter(parameter->key)) {
             ed301v2_raise(signature->provider, ED301V2_R_UNSUPPORTED_MODE,
-                "Ed301-EdDSA-v2 rejects parameter '%s': no digest, prehash, "
-                "instance, streaming or randomized mode is defined",
+                ED301V2_PROFILE_NAME " rejects parameter '%s': fixed one-shot profile",
                 parameter->key);
             return 0;
         }
         /* Unknown keys are ignored without inspecting their type or value. */
     }
+#ifdef ED301V2_COMPOSITE_MLDSA87
+    /* TLS has its own CertificateVerify context. Its *outer* composite
+     * context must be empty, including on later set_ctx_params calls. */
+    if ((tls_version_seen || signature->tls)
+            && (context_seen ? context_length : signature->application_length) != 0) {
+        ed301v2_raise(signature->provider, ED301V2_R_INVALID_PARAMETER,
+            ED301V2_PROFILE_NAME " requires an empty outer context in TLS");
+        return 0;
+    }
+    signature->tls |= tls_version_seen;
+    if (context_seen) {
+        OPENSSL_cleanse(signature->application_context, sizeof(signature->application_context));
+        if (context_length != 0)
+            memcpy(signature->application_context, context, context_length);
+        signature->application_length = context_length;
+    }
+#else
     (void)tls_version_seen;
     if (context_seen
             && signature->provider->rust->signature_set_context(
@@ -1169,9 +1340,10 @@ static int ed301v2_signature_apply_params(
                 context_length == 0 ? NULL : context,
                 context_length) != 1) {
         ed301v2_raise(signature->provider, ED301V2_R_INVALID_PARAMETER,
-            "Ed301-EdDSA-v2 context update failed");
+            ED301V2_PROFILE_NAME " context update failed");
         return 0;
     }
+#endif
     return 1;
 }
 
@@ -1197,6 +1369,24 @@ static const OSSL_PARAM *ed301v2_signature_settable_context_params(
     return ED301V2_SETTABLE_CTX_PARAMS;
 }
 
+/* Only a successful NULL-key reinit may retain the prior operation.
+ * A failed standalone set_ctx_params is a different, atomic update. */
+static int ed301v2_reinit_bound(ED301V2_SIGNATURE_CONTEXT *signature,
+    const OSSL_PARAM params[], int signing)
+{
+    const ED301V2_SIGNATURE_RUST_API *rust = signature->provider->rust;
+    int bound = signing ? rust->signature_sign_init(signature->inner, NULL)
+                        : rust->signature_verify_init(signature->inner, NULL);
+
+    if (bound == 1 && ed301v2_signature_apply_params(signature, params))
+        return 1;
+    ed301v2_signature_invalidate(signature);
+    if (bound != 1)
+        ed301v2_raise(signature->provider, ED301V2_R_INVALID_STATE,
+            ED301V2_PROFILE_NAME " reinitialization has no matching bound operation");
+    return 0;
+}
+
 static int ed301v2_signature_sign_init(
     void *signature_context,
     void *key_data,
@@ -1210,22 +1400,15 @@ static int ed301v2_signature_sign_init(
             || signature->inner == NULL)
         return 0;
 
-    if (key == NULL) {
-        if (signature->provider->rust->signature_sign_init(
-                signature->inner, NULL) != 1) {
-            ed301v2_raise(signature->provider, ED301V2_R_INVALID_STATE,
-                "v2 signing reinitialization has no bound signing key");
-            return 0;
-        }
-        return ed301v2_signature_apply_params(signature, params);
-    }
+    if (key == NULL)
+        return ed301v2_reinit_bound(signature, params, 1);
 
     /* Match Ed448: clear both the prior key operation and native context. */
     ed301v2_signature_invalidate(signature);
     if (signature->provider != key->provider
             || key->inner == NULL) {
         ed301v2_raise(signature->provider, ED301V2_R_INVALID_KEY,
-            "v2 signing key belongs to a different provider context");
+            ED301V2_PROFILE_NAME " signing key belongs to a different provider context");
         return 0;
     }
     if (!ed301v2_signature_apply_params(signature, params)) {
@@ -1234,10 +1417,17 @@ static int ed301v2_signature_sign_init(
     if (signature->provider->rust->signature_sign_init(
             signature->inner,
             key->inner) != 1) {
+        ed301v2_signature_invalidate(signature);
         ed301v2_raise(signature->provider, ED301V2_R_INVALID_KEY,
-            "v2 signing requires a consistent private key");
+            ED301V2_PROFILE_NAME " signing requires a consistent private key");
         return 0;
     }
+#ifdef ED301V2_COMPOSITE_MLDSA87
+    if (!composite_bind(signature, key, 1)) {
+        ed301v2_signature_invalidate(signature);
+        return 0;
+    }
+#endif
     return 1;
 }
 
@@ -1254,22 +1444,15 @@ static int ed301v2_signature_verify_init(
             || signature->inner == NULL)
         return 0;
 
-    if (key == NULL) {
-        if (signature->provider->rust->signature_verify_init(
-                signature->inner, NULL) != 1) {
-            ed301v2_raise(signature->provider, ED301V2_R_INVALID_STATE,
-                "v2 verification reinitialization has no bound key");
-            return 0;
-        }
-        return ed301v2_signature_apply_params(signature, params);
-    }
+    if (key == NULL)
+        return ed301v2_reinit_bound(signature, params, 0);
 
     /* Match Ed448: clear both the prior key operation and native context. */
     ed301v2_signature_invalidate(signature);
     if (signature->provider != key->provider
             || key->inner == NULL) {
         ed301v2_raise(signature->provider, ED301V2_R_INVALID_KEY,
-            "v2 verification key belongs to a different provider context");
+            ED301V2_PROFILE_NAME " verification key belongs to a different provider context");
         return 0;
     }
     if (!ed301v2_signature_apply_params(signature, params)) {
@@ -1278,10 +1461,17 @@ static int ed301v2_signature_verify_init(
     if (signature->provider->rust->signature_verify_init(
             signature->inner,
             key->inner) != 1) {
+        ed301v2_signature_invalidate(signature);
         ed301v2_raise(signature->provider, ED301V2_R_INVALID_KEY,
-            "v2 verification requires a valid public key");
+            ED301V2_PROFILE_NAME " verification requires a valid public key");
         return 0;
     }
+#ifdef ED301V2_COMPOSITE_MLDSA87
+    if (!composite_bind(signature, key, 0)) {
+        ed301v2_signature_invalidate(signature);
+        return 0;
+    }
+#endif
     return 1;
 }
 
@@ -1306,19 +1496,23 @@ static int ed301v2_signature_sign(
     if (signature_size < ED301V2_SIGNATURE_BYTES) {
         *signature_length = ED301V2_SIGNATURE_BYTES;
         ed301v2_raise(signature->provider, ED301V2_R_INVALID_PARAMETER,
-            "Ed301-EdDSA-v2 output buffer is too small");
+            ED301V2_PROFILE_NAME " output buffer is too small");
         return 0;
     }
 
     *signature_length = 0;
+#ifdef ED301V2_COMPOSITE_MLDSA87
+    if (composite_operation(signature, message, message_length, signature_value, NULL) != 1) {
+#else
     if (signature->provider->rust->signature_sign(
             signature->inner,
             message,
             message_length,
             signature_value,
             signature_size) != 1) {
+#endif
         ed301v2_raise(signature->provider, ED301V2_R_INVALID_STATE,
-            "Ed301-EdDSA-v2 signing failed");
+            ED301V2_PROFILE_NAME " signing failed");
         return 0;
     }
     *signature_length = ED301V2_SIGNATURE_BYTES;
@@ -1342,25 +1536,29 @@ static int ed301v2_signature_verify(
     if ((message == NULL && message_length != 0)
             || message_length > (size_t)INTPTR_MAX) {
         ed301v2_raise(signature->provider, ED301V2_R_INVALID_PARAMETER,
-            "Ed301-EdDSA-v2 verification received an invalid input buffer");
+            ED301V2_PROFILE_NAME " verification received an invalid input buffer");
         return -1;
     }
     if (signature_length != ED301V2_SIGNATURE_BYTES)
         return 0;
     if (signature_value == NULL) {
         ed301v2_raise(signature->provider, ED301V2_R_INVALID_PARAMETER,
-            "Ed301-EdDSA-v2 verification received an invalid signature buffer");
+            ED301V2_PROFILE_NAME " verification received an invalid signature buffer");
         return -1;
     }
+#ifdef ED301V2_COMPOSITE_MLDSA87
+    result = composite_operation(signature, message, message_length, NULL, signature_value);
+#else
     result = signature->provider->rust->signature_verify(
         signature->inner,
         message,
         message_length,
         signature_value,
         signature_length);
+#endif
     if (result < 0)
         ed301v2_raise(signature->provider, ED301V2_R_INVALID_STATE,
-            "Ed301-EdDSA-v2 verification failed internally");
+            ED301V2_PROFILE_NAME " verification failed internally");
     return result;
 }
 
@@ -1379,8 +1577,9 @@ static int ed301v2_signature_digest_sign_init(
 
     if (!ed301v2_digest_name_is_pure(digest_name)) {
         if (signature != NULL) {
+            ed301v2_signature_invalidate(signature);
             ed301v2_raise(signature->provider, ED301V2_R_UNSUPPORTED_MODE,
-                "Ed301-EdDSA-v2 does not accept an external digest");
+                ED301V2_PROFILE_NAME " does not accept an external digest");
         }
         return 0;
     }
@@ -1397,8 +1596,9 @@ static int ed301v2_signature_digest_verify_init(
 
     if (!ed301v2_digest_name_is_pure(digest_name)) {
         if (signature != NULL) {
+            ed301v2_signature_invalidate(signature);
             ed301v2_raise(signature->provider, ED301V2_R_UNSUPPORTED_MODE,
-                "Ed301-EdDSA-v2 does not accept an external digest");
+                ED301V2_PROFILE_NAME " does not accept an external digest");
         }
         return 0;
     }
@@ -1547,7 +1747,7 @@ static const OSSL_ALGORITHM ED301V2_KEYMGMT_ALGORITHMS[] = {
         ED301V2_OPERATION_ALGORITHM_NAMES,
         ED301V2_PROPERTY,
         ED301V2_KEYMGMT_DISPATCH,
-        "Ed301-EdDSA-v2 raw key management"
+        CURVE301_DISPLAY_NAME " raw key management"
     },
     { NULL, NULL, NULL, NULL }
 };
@@ -1557,7 +1757,7 @@ static const OSSL_ALGORITHM ED301V2_SIGNATURE_ALGORITHMS[] = {
         ED301V2_OPERATION_ALGORITHM_NAMES,
         ED301V2_PROPERTY,
         ED301V2_SIGNATURE_DISPATCH,
-        "Ed301-EdDSA-v2 one-shot signatures"
+        CURVE301_DISPLAY_NAME " one-shot signatures"
     },
     { NULL, NULL, NULL, NULL }
 };
@@ -1820,9 +2020,9 @@ static int ed301v2_rust_api_valid(
     return rust_api != NULL
         && rust_api->abi_version == 3
         && rust_api->struct_size == sizeof(*rust_api)
-        && rust_api->seed_bytes == ED301V2_SEED_BYTES
-        && rust_api->public_key_bytes == ED301V2_PUBLIC_KEY_BYTES
-        && rust_api->signature_bytes == ED301V2_SIGNATURE_BYTES
+        && rust_api->seed_bytes == ED301_COMPONENT_SEED
+        && rust_api->public_key_bytes == ED301_COMPONENT_PUBLIC
+        && rust_api->signature_bytes == ED301_COMPONENT_SIGNATURE
         && rust_api->key_new != NULL
         && rust_api->key_free != NULL
         && rust_api->key_import != NULL
@@ -1985,7 +2185,7 @@ int ed301_eddsa_v2_shim_init(
                 handle, ED301V2_OID, "", ED301V2_OID) != 1
             || !ed301v2_process_identity_is_exact()) {
         ed301v2_raise(provider, ED301V2_R_INVALID_STATE,
-            "Ed301-EdDSA-v2 OID/SIGID registration is not exact");
+            ED301V2_PROFILE_NAME " OID/SIGID registration is not exact");
         CRYPTO_THREAD_lock_free(provider->drbg_lock);
         provider->drbg_lock = NULL;
         OSSL_LIB_CTX_free(provider->libctx);

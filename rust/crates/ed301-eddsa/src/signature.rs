@@ -438,9 +438,8 @@ impl ExpandedSigningKey {
     /// Construct a prepared verifier from the internally validated public
     /// point.
     ///
-    /// The expanded signing state deliberately does not retain the roughly
-    /// 10-KiB verification table. Integrations that verify repeatedly should
-    /// call this once and retain the returned value.
+    /// The signing state does not retain the verification table. For repeated
+    /// verification, prepare it once and reuse the returned key.
     #[must_use]
     pub fn verifying_key(&self) -> VerifyingKey {
         self.validated_public_key().prepare()
@@ -769,7 +768,9 @@ pub(crate) mod test_support {
         assert_eq!(core::mem::size_of_val(&signature), SIGNATURE_BYTES);
         assert_eq!(signature.as_bytes(), &signature.to_bytes());
         assert!(core::mem::size_of::<ValidatedPublicKey>() < 1024);
-        assert!(core::mem::size_of::<VerifyingKey>() > 7 * 1024);
+        let prepared = core::mem::size_of::<VerifyingKey>();
+        assert!(prepared >= core::mem::size_of::<VartimePointTable>() + PUBLIC_KEY_BYTES);
+        assert!(prepared <= 3 * 1024);
     }
 
     #[test]

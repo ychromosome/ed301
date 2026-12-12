@@ -475,8 +475,11 @@ static int curve301_codec_has_target_oid(
     prefix = curve301_codec_prefix(codec, &prefix_length, &expected_length);
     if (prefix == NULL)
         return 0;
-    oid_offset =
-        codec->structure == CURVE301_CODEC_PRIVATE_KEY_INFO ? 7 : 4;
+    /* Read the outer length width from the trusted, generated DER prefix.
+     * The composite SPKI is long-form; the other profiles use short form.
+     * The AlgorithmIdentifier length and the v0 INTEGER are short-form. */
+    oid_offset = 4 + ((prefix[1] & 0x80) ? (prefix[1] & 0x7f) : 0)
+        + (codec->structure == CURVE301_CODEC_PRIVATE_KEY_INFO ? 3 : 0);
     return prefix_length >= oid_offset + CURVE301_OID_TLV_BYTES
         && encoded_length >= oid_offset + CURVE301_OID_TLV_BYTES
         && memcmp(
@@ -591,7 +594,7 @@ static int curve301_codec_get_key_bytes(
     const CURVE301_CODEC_CONTEXT *codec,
     const void *key_data,
     CURVE301_CODEC_STRUCTURE component,
-    unsigned char output[CURVE301_SEED_BYTES])
+    unsigned char *output)
 {
     const CURVE301_KEY *key = key_data;
 
@@ -599,6 +602,14 @@ static int curve301_codec_get_key_bytes(
             || output == NULL || key->provider != codec->provider
             || key->inner == NULL || codec->provider->rust == NULL)
         return 0;
+#ifdef CURVE301_GET_KEY_MATERIAL
+    if (component == CURVE301_CODEC_SUBJECT_PUBLIC_KEY_INFO)
+        return CURVE301_GET_KEY_MATERIAL(key, 0, output);
+    if (component == CURVE301_CODEC_PRIVATE_KEY_INFO
+            || component == CURVE301_CODEC_ENCRYPTED_PRIVATE_KEY_INFO)
+        return CURVE301_GET_KEY_MATERIAL(key, 1, output);
+    return 0;
+#else
     if (component == CURVE301_CODEC_PRIVATE_KEY_INFO
             || component == CURVE301_CODEC_ENCRYPTED_PRIVATE_KEY_INFO)
         return codec->provider->rust->key_get_private(
@@ -607,6 +618,7 @@ static int curve301_codec_get_key_bytes(
         return codec->provider->rust->key_get_public(
             key->inner, output, CURVE301_PUBLIC_KEY_BYTES);
     return 0;
+#endif
 }
 
 #if CURVE301_HAS_TEXT_ENCODER
@@ -727,7 +739,6 @@ static int curve301_codec_encode(
 {
     CURVE301_CODEC_CONTEXT *codec = codec_context;
     unsigned char encoded[CURVE301_MAX_ENCODED_KEY_BYTES] = { 0 };
-    unsigned char key_bytes[CURVE301_SEED_BYTES] = { 0 };
     const unsigned char *prefix;
     size_t prefix_length = 0;
     size_t encoded_length = 0;
@@ -752,11 +763,10 @@ static int curve301_codec_encode(
     prefix = curve301_codec_prefix(codec, &prefix_length, &encoded_length);
     if (prefix == NULL || encoded_length > sizeof(encoded)
             || !curve301_codec_get_key_bytes(
-                codec, key_data, key_component, key_bytes))
+                codec, key_data, key_component, encoded + prefix_length))
         goto cleanup;
 
     memcpy(encoded, prefix, prefix_length);
-    memcpy(encoded + prefix_length, key_bytes, CURVE301_SEED_BYTES);
     if (curve301_codec_is_private(codec)
             && (codec->cipher_intent
                 || codec->structure
@@ -773,7 +783,6 @@ static int curve301_codec_encode(
     }
 
 cleanup:
-    curve301_codec_cleanse(codec, key_bytes, sizeof(key_bytes));
     curve301_codec_cleanse(codec, encoded, sizeof(encoded));
     if (result != 1 && codec != NULL)
         curve301_raise(codec->provider, CURVE301_R_SERIALIZATION_FAILURE,
@@ -784,7 +793,7 @@ cleanup:
 #if CURVE301_HAS_TEST_DECODER
 static void *curve301_codec_import_key(
     CURVE301_CODEC_CONTEXT *codec,
-    const unsigned char key_bytes[CURVE301_SEED_BYTES])
+    const unsigned char *key_bytes)
 {
     OSSL_PARAM parameters[2];
     void *key = NULL;
@@ -799,7 +808,8 @@ static void *curve301_codec_import_key(
     parameters[0] = OSSL_PARAM_construct_octet_string(
         parameter_name,
         (void *)key_bytes,
-        CURVE301_SEED_BYTES);
+        codec->structure == CURVE301_CODEC_PRIVATE_KEY_INFO
+            ? CURVE301_SEED_BYTES : CURVE301_PUBLIC_KEY_BYTES);
     parameters[1] = OSSL_PARAM_construct_end();
 
     key = curve301_key_new(codec->provider);
@@ -874,19 +884,11 @@ static int curve301_codec_decode(
         goto cleanup;
     if (curve301_codec_has_target_oid(codec, encoded, encoded_length))
         owns_input = 1;
-    if (encoded[0] != 0x30
-            || encoded[1] != (unsigned char)(encoded_length - 2)) {
-        if (owns_input) {
-            curve301_raise(codec->provider,
-                CURVE301_R_SERIALIZATION_FAILURE,
-                "non-canonical " CURVE301_DISPLAY_NAME " key encoding");
-            result = 0;
-        }
-        goto cleanup;
-    }
     if (!owns_input)
         goto cleanup;
 
+    /* Includes the canonical DER tag, full length, absent algorithm
+     * parameters, and the precise BIT/OCTET STRING header. */
     if (memcmp(encoded, prefix, prefix_length) != 0) {
         curve301_raise(codec->provider, CURVE301_R_SERIALIZATION_FAILURE,
             "non-canonical " CURVE301_DISPLAY_NAME " key encoding");

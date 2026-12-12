@@ -26,6 +26,8 @@ test-failpoint = []
 test-sanitizer = []
 pki-experiment = []
 tls-experiment = ["pki-experiment"]
+# A different module and algorithm, never an alias of standalone Ed301.
+composite-mldsa87 = ["pki-experiment"]
 tls-collider = ["pki-experiment"]
 secret-taint-instrumentation = ["ed301-eddsa/secret-taint-instrumentation"]
 sign-self-verify = ["ed301-eddsa/sign-self-verify"]

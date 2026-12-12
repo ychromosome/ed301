@@ -38,7 +38,9 @@ backend.
 
 ## Security properties
 
-Signing, key derivation and the X301 ladder avoid branches and memory
-indices that depend on secrets; the taint harnesses check this under
-Valgrind for every test vector. Public-key import and verification are
+The Valgrind harnesses check secret-dependent branches and memory accesses
+in the Rust cores using the signing cases in `ed301-eddsa-v2.json` and the
+keys, evaluations, errors and excluded secrets in `x301-v2.json`. These
+checks do not cover the providers, OpenSSL, or the separate KAT and
+Wycheproof-pattern files. Public-key import and verification are
 variable-time and must receive public data only.

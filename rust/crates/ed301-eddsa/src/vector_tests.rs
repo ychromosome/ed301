@@ -206,7 +206,7 @@ fn complete_point_and_scalar_acceptance_matrices_match() {
         );
         let old = exact.is_some_and(|bytes| {
             EdwardsPoint::decode(bytes).is_ok_and(|point| {
-                let table = point.prepare_vartime_table();
+                let table = point.prepare_order_table();
                 point
                     .is_identity()
                     .not()

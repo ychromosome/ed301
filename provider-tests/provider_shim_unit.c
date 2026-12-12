@@ -1,7 +1,10 @@
 /* Focused C-side contract tests for ABI, version and encoder policy. */
 
 #include "harness_common.h"
+enum { HARNESS_SEED_BYTES = ED301V2_SEED_BYTES };
+#undef ED301V2_SEED_BYTES
 #include "../provider/crates/ed301-eddsa-provider/c/provider_shim.c"
+_Static_assert(HARNESS_SEED_BYTES == ED301V2_SEED_BYTES, "standalone seed width");
 
 static void unit_dummy(void)
 {
@@ -229,13 +232,13 @@ static void unit_test_digest_reinit_contract(
     unit_verify_init_calls = 0;
     unit_error_reason = 0;
     ED301V2_CHECK(init(&signature, "SHA256", NULL, NULL) == 0
-            && unit_signature_reset_calls == 0
+            && unit_signature_reset_calls == 1
             && (verification ? unit_verify_init_calls
                              : unit_sign_init_calls) == 0
-            && (verification ? unit_verify_key_bound
-                             : unit_sign_key_bound) == 1
+            && unit_sign_key_bound == 0 && unit_verify_key_bound == 0
+            && unit_context_length == 0
             && unit_error_reason == ED301V2_R_UNSUPPORTED_MODE,
-        "rejected digest preserves a bound NULL-key %s operation",
+        "rejected digest clears a bound NULL-key %s operation",
         operation);
 
     unit_signature_reset_calls = 0;
@@ -245,13 +248,13 @@ static void unit_test_digest_reinit_contract(
     unit_verify_key_bound = verification;
     unit_error_reason = 0;
     ED301V2_CHECK(init(&signature, NULL, NULL, bad_params) == 0
-            && unit_signature_reset_calls == 0
+            && unit_signature_reset_calls == 1
             && (verification ? unit_verify_init_calls
                              : unit_sign_init_calls) == 1
-            && (verification ? unit_verify_key_bound
-                             : unit_sign_key_bound) == 1
+            && unit_sign_key_bound == 0 && unit_verify_key_bound == 0
+            && unit_context_length == 0
             && unit_error_reason == ED301V2_R_UNSUPPORTED_MODE,
-        "rejected params preserve a bound NULL-key %s operation",
+        "rejected params clear a bound NULL-key %s operation",
         operation);
 
     unit_signature_reset_calls = 0;
@@ -261,13 +264,13 @@ static void unit_test_digest_reinit_contract(
     unit_verify_key_bound = verification;
     unit_error_reason = 0;
     ED301V2_CHECK(init(&signature, "SHA256", &key, NULL) == 0
-            && unit_signature_reset_calls == 0
+            && unit_signature_reset_calls == 1
             && (verification ? unit_verify_init_calls
                              : unit_sign_init_calls) == 0
-            && (verification ? unit_verify_key_bound
-                             : unit_sign_key_bound) == 1
+            && unit_sign_key_bound == 0 && unit_verify_key_bound == 0
+            && unit_context_length == 0
             && unit_error_reason == ED301V2_R_UNSUPPORTED_MODE,
-        "rejected digest with a new key preserves the old %s operation",
+        "rejected digest with a new key clears the old %s operation",
         operation);
 
     unit_signature_reset_calls = 0;
@@ -294,12 +297,12 @@ static void unit_test_digest_reinit_contract(
     else
         unit_sign_init_result = 0;
     ED301V2_CHECK(init(&signature, NULL, NULL, NULL) == 0
-            && unit_signature_reset_calls == 0
+            && unit_signature_reset_calls == 1
             && (verification ? unit_verify_init_calls
                              : unit_sign_init_calls) == 1
-            && (verification ? unit_verify_key_bound
-                             : unit_sign_key_bound) == 1,
-        "failed NULL-key %s callback preserves the bound operation",
+            && unit_sign_key_bound == 0 && unit_verify_key_bound == 0
+            && unit_context_length == 0,
+        "failed NULL-key %s callback clears the bound operation",
         operation);
     unit_sign_init_result = 1;
     unit_verify_init_result = 1;

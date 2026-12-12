@@ -136,29 +136,31 @@ impl Scalar {
         let radix = 1_u64 << width;
         let half = radix >> 1;
         let mask = radix - 1;
-        let mut value = self.0;
+        let words = self.0.to_words();
         let mut digits = [0_i8; FIELD_BITS + 1];
         let mut index = 0;
+        let mut carry = 0;
 
+        // Read a window directly instead of shifting the whole integer at
+        // every bit. A nonzero digit consumes the window; only its carry
+        // reaches the next one. At an even position the carry is unchanged.
         while index < digits.len() {
-            if value.bit(0).to_bool_vartime() {
-                let low = value.to_words()[0] & mask;
-                let digit = if low >= half {
-                    low as i16 - radix as i16
-                } else {
-                    low as i16
-                };
-                digits[index] = digit as i8;
-                if digit < 0 {
-                    value = value.wrapping_add(&U320::from_u64((-digit) as u64));
-                } else {
-                    value = value.wrapping_sub(&U320::from_u64(digit as u64));
-                }
+            let limb = index / 64;
+            let shift = index % 64;
+            let mut word = words[limb] >> shift;
+            if shift + width as usize > 64 {
+                word |= words[limb + 1] << (64 - shift);
             }
-            value = value.shr_vartime(1);
-            index += 1;
+            let window = (word & mask) + carry;
+            if window & 1 == 0 {
+                index += 1;
+                continue;
+            }
+            carry = u64::from(window >= half);
+            digits[index] = (window as i16 - (carry * radix) as i16) as i8;
+            index += width as usize;
         }
-        debug_assert!(value.is_zero().to_bool_vartime());
+        debug_assert_eq!(carry, 0);
         digits
     }
 }
@@ -310,6 +312,55 @@ mod tests {
             let mut bytes = [0_u8; HASH_BYTES];
             bytes[bit >> 3] = 1_u8 << (bit & 7);
             assert_reduction(&bytes);
+        }
+    }
+
+    // Bit-at-a-time recoding is independent of the window reader.
+    fn wnaf_reference(scalar: &Scalar, width: u32) -> [i8; FIELD_BITS + 1] {
+        let radix = 1_u64 << width;
+        let half = radix / 2;
+        let mask = radix - 1;
+        let mut value = scalar.0;
+        let mut digits = [0_i8; FIELD_BITS + 1];
+        let mut index = 0;
+
+        while index < digits.len() {
+            if value.bit(0).to_bool_vartime() {
+                let low = value.to_words()[0] & mask;
+                let digit = if low >= half {
+                    low as i16 - radix as i16
+                } else {
+                    low as i16
+                };
+                digits[index] = digit as i8;
+                if digit < 0 {
+                    value = value.wrapping_add(&U320::from_u64((-digit) as u64));
+                } else {
+                    value = value.wrapping_sub(&U320::from_u64(digit as u64));
+                }
+            }
+            value = value.shr_vartime(1);
+            index += 1;
+        }
+        debug_assert!(value.is_zero().to_bool_vartime());
+        digits
+    }
+
+    #[test]
+    fn public_wnaf_matches_bitwise_recode() {
+        let mut state = 0x3010_7315_918b_1043;
+        for i in 0..512 {
+            let scalar = match i {
+                0 => Scalar::ZERO,
+                1 => Scalar::ONE,
+                2 => Scalar(MODULUS.wrapping_sub(&U320::ONE)),
+                _ => {
+                    *Scalar::reduce_hash_le(&core::array::from_fn(|_| splitmix64(&mut state) as u8))
+                }
+            };
+            for width in 2..=8 {
+                assert_eq!(scalar.vartime_wnaf(width), wnaf_reference(&scalar, width));
+            }
         }
     }
 
