@@ -16,7 +16,7 @@
 
 #include <openssl/evp.h>
 
-#include "param_helpers.h"
+#include "../../../common/param_helpers.h"
 
 typedef struct x301_rust_api_st {
     uint32_t abi_version;

@@ -10,7 +10,8 @@ Steps: provider profile-header and fixture checks, the build_support.rs
 regression test (also runnable alone: python3 -I provider-tests/test_build_support.py),
 provider Rust unit tests, ten provider builds copied to DIR/modules, the C
 harnesses with their argument/environment variants, and two negative controls.
-CARGO_HOME is taken from the environment if set. Cargo needs registry access.
+CARGO_HOME is taken from the environment if set. Set CARGO_NET_OFFLINE=true
+to use an already populated registry cache without network access.
 
 Not run here: OpenSSL's native evp_test (ed301 EVP file and ML-KEM data), which
 needs an OpenSSL source tree; the Ed301 EVP test file is still generated as
@@ -18,6 +19,7 @@ DIR/generated/openssl_evp_ed301.txt.
 """
 
 import argparse
+import json
 import os
 from pathlib import Path
 import shutil
@@ -72,6 +74,8 @@ if (prefix / "lib").resolve() != lib.resolve():
 # A clean environment: build scripts reject CFLAGS, CPPFLAGS, LDFLAGS and similar overrides.
 clean = {"PATH": "/usr/bin:/bin", "HOME": str(work / "home"), "LC_ALL": "C",
          "CARGO_HOME": os.environ.get("CARGO_HOME", str(work / "cargo-home"))}
+if os.environ.get("CARGO_NET_OFFLINE") == "true":
+    clean["CARGO_NET_OFFLINE"] = "true"
 build_env = dict(clean, CARGO_TARGET_DIR=str(work / "target"), CARGO_INCREMENTAL="0", CCACHE_DISABLE="1",
                  CC="/usr/bin/gcc", AR="/usr/bin/ar", ED301_HERMETIC_PROVIDER_BUILD="1",
                  X301_HERMETIC_PROVIDER_BUILD="1", OPENSSL_INCLUDE_DIR=str(include),
@@ -101,9 +105,11 @@ def step(name, command, env=clean, expect_failure=False):
 
 
 python = [sys.executable, "-I", "-B"]
-for profile in ("ed301", "x301", "composite"):
+for profile in ("ed301", "x301", "composite", "offsets"):
+    header = "codec_oid_offsets.h" if profile == "offsets" else f"generated_{profile}_profile.h"
     step("profile-header-" + profile, python + [ROOT / "tools/generate_provider_profiles.py", profile,
-         "--check", ROOT / "provider/common" / f"generated_{profile}_profile.h"])
+         "--openssl-prefix", prefix,
+         "--check", ROOT / "provider/common" / header])
 step("build-support-test", python + [TESTS / "test_build_support.py"])
 step("ed-fixtures", python + [TESTS / "gen_vectors.py", ROOT, generated / "vectors.h",
                               generated / "policy_vectors_data.rs"])
@@ -113,6 +119,13 @@ step("ed-fixtures-compare", ["/usr/bin/cmp", generated / "policy_vectors_data.rs
 step("x-fixtures", python + [TESTS / "x301/gen_vectors.py", generated / "generated"])
 
 cargo = ["/usr/bin/cargo"]
+metadata = json.loads(subprocess.check_output(
+    cargo + ["metadata", "--locked", "--no-deps", "--format-version", "1",
+             "--manifest-path", MANIFEST], env=build_env, cwd="/"))
+versions = {pkg["version"] for pkg in metadata["packages"]}
+if len(versions) != 1:
+    raise SystemExit("provider workspace versions disagree")
+provider_version = versions.pop()
 step("rust-unit-tests", cargo + ["test", "--manifest-path", MANIFEST, "--release", "--locked", "--workspace"],
      build_env)
 
@@ -165,6 +178,7 @@ x_harnesses = ["provider_x301_contract", "provider_x301_hybrid_contract",
 
 def compile_harness(name, source, extra=(), rpath=True):
     command = ["/usr/bin/gcc", "-std=c11", "-D_GNU_SOURCE", "-O2", "-Wall", "-Wextra", "-Werror",
+               f'-DCURVE301_PROVIDER_VERSION="{provider_version}"',
                f"-I{include}", f"-I{generated}", f"-I{TESTS}", *extra, source, "-o", bin_dir / name, f"-L{lib}"]
     command += [f"-Wl,-rpath,{lib}"] if rpath else []
     step("compile-" + name, command + ["-lssl", "-lcrypto", "-ldl", "-pthread"])

@@ -5,6 +5,7 @@
 #define CURVE301_PROVIDER_CODEC_H
 
 #include "encoder_params.h"
+#include "codec_oid_offsets.h"
 
 typedef enum curve301_codec_structure_st {
     CURVE301_CODEC_PRIVATE_KEY_INFO = 1,
@@ -512,11 +513,8 @@ static int curve301_codec_has_target_oid(
     prefix = curve301_codec_prefix(codec, &prefix_length, &expected_length);
     if (prefix == NULL)
         return 0;
-    /* Read the outer length width from the trusted, generated DER prefix.
-     * The composite SPKI is long-form; the other profiles use short form.
-     * The AlgorithmIdentifier length and the v0 INTEGER are short-form. */
-    oid_offset = 4 + ((prefix[1] & 0x80) ? (prefix[1] & 0x7f) : 0)
-        + (codec->structure == CURVE301_CODEC_PRIVATE_KEY_INFO ? 3 : 0);
+    oid_offset = codec->structure == CURVE301_CODEC_PRIVATE_KEY_INFO
+        ? CURVE301_PKCS8_OID_OFFSET : CURVE301_SPKI_OID_OFFSET;
     return prefix_length >= oid_offset + CURVE301_OID_TLV_BYTES
         && encoded_length >= oid_offset + CURVE301_OID_TLV_BYTES
         && memcmp(

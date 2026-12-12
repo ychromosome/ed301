@@ -26,6 +26,8 @@ ROOT = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument("--modules", type=Path, required=True, help="directory with ed301_eddsa_v2.so and x301_v2.so")
 parser.add_argument("--openssl-prefix", type=Path, default=Path("/usr"))
+parser.add_argument("--pqc", action="store_true",
+                    help="include native ML-DSA/ML-KEM and the two private combinations")
 parser.add_argument("--cpu", default="2")
 parser.add_argument("--runs", type=int, default=9)
 parser.add_argument("--workdir", type=Path)
@@ -103,6 +105,9 @@ table("Rust core", ["Operation", "Ed301 / X301", "Ed25519 / X25519 (libsodium)"]
     row("X public-key import", x, "import-public", None)])
 
 signatures = (("Ed25519", "ED25519", "-"), ("Ed301", "Ed301-EdDSA", "ed301_eddsa_v2"), ("Ed448", "ED448", "-"))
+if args.pqc:
+    signatures += (("ML-DSA-87", "ML-DSA-87", "-"),
+                   ("MLDSA87-Ed301-SHAKE256", "MLDSA87-Ed301-SHAKE256", "ed301_mldsa87"))
 table("OpenSSL EVP signatures", ["Algorithm", "Keygen", "Sign", "Verify"], [
     [label] + [cell(measure(lambda n, op=op, a=alg, p=prov: [
         work / "signature_bench", op, a, "-", modules if p != "-" else "-", p, n]))
@@ -115,3 +120,10 @@ table("OpenSSL EVP key exchange", ["Algorithm", "Keygen", "Derive (steady state)
         work / "x301_bench", op, a, "-", modules if p != "-" else "-", p, k, n]))
         for op in ("keygen", "derive-steady")]
     for label, alg, prov, size in exchanges])
+
+if args.pqc:
+    table("OpenSSL EVP KEM", ["Algorithm", "Keygen", "Encaps", "Decaps"], [
+        [alg] + [cell(measure(lambda n, op=op, a=alg, p=prov: [
+            work / "x301_bench", op, a, "-", modules if p != "-" else "-", p, 0, n]))
+            for op in ("kem-keygen", "encaps", "decaps")]
+        for alg, prov in (("ML-KEM-1024", "-"), ("X301MLKEM1024", "x301_v2_tls"))])

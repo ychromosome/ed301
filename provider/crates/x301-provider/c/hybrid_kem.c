@@ -203,12 +203,12 @@ static int hybrid_key_get_params(void *key_data, OSSL_PARAM params[])
     if (key == NULL || key->provider == NULL)
         return 0;
     if (params == NULL
-        || !x301_param_set_optional_int(
+        || !curve301_param_set_optional_int(
             OSSL_PARAM_locate(params, OSSL_PKEY_PARAM_BITS), HYBRID_BITS)
-        || !x301_param_set_optional_int(
+        || !curve301_param_set_optional_int(
             OSSL_PARAM_locate(params, OSSL_PKEY_PARAM_SECURITY_BITS),
             HYBRID_SECURITY_BITS)
-        || !x301_param_set_optional_int(
+        || !curve301_param_set_optional_int(
             OSSL_PARAM_locate(params, OSSL_PKEY_PARAM_MAX_SIZE),
             (int)HYBRID_CIPHERTEXT_BYTES)) {
         X301_RAISE(key->provider, X301_R_INVALID_PARAMETER,
@@ -227,7 +227,7 @@ static int hybrid_key_get_params(void *key_data, OSSL_PARAM params[])
             "X301MLKEM1024 public key is unavailable");
         return 0;
     }
-    if (!x301_param_set_optional_octet_string(
+    if (!curve301_param_set_optional_octet_string(
             encoded, public_key, sizeof(public_key))) {
         X301_RAISE(key->provider, X301_R_INVALID_PARAMETER,
             "invalid X301MLKEM1024 encoded-public-key output parameter");
@@ -254,7 +254,7 @@ static int hybrid_key_set_params(void *key_data, const OSSL_PARAM params[])
     if (key == NULL || key->provider == NULL || key->provider->rust == NULL)
         return 0;
     if (key->state != KEY_EMPTY
-        || !x301_param_get_strict_octet_string(
+        || !curve301_param_get_strict_octet_string(
             params, OSSL_PKEY_PARAM_ENCODED_PUBLIC_KEY,
             &public_key, &public_length, HYBRID_PUBLIC_BYTES, 0)) {
         X301_RAISE(key->provider, X301_R_INVALID_PARAMETER,

@@ -387,6 +387,56 @@ done:
     return result;
 }
 
+static int composite_rand_failure(void)
+{
+    static const unsigned char message[] = "Composite RAND regression";
+    unsigned char sig[ED301_COMPOSITE_SIG_BYTES], sentinel[sizeof(sig)];
+    OSSL_LIB_CTX *ctx = OSSL_LIB_CTX_new();
+    OSSL_PROVIDER *rng = NULL, *deflt = NULL, *mod = NULL;
+    EVP_PKEY_CTX *gen = NULL;
+    EVP_PKEY *key = NULL;
+    EVP_MD_CTX *md = EVP_MD_CTX_new();
+    size_t len = sizeof(sig);
+    unsigned int before;
+    int ok = 0, rc;
+
+    /* Prefer the existing test DRBG without restricting ML-DSA or SHAKE. */
+    if (ctx == NULL || md == NULL
+            || !OSSL_PROVIDER_add_builtin(ctx, TEST_RAND_PROVIDER, test_rand_provider_init)
+            || !(rng = OSSL_PROVIDER_load(ctx, TEST_RAND_PROVIDER))
+            || !(deflt = OSSL_PROVIDER_load(ctx, "default"))
+            || !EVP_set_default_properties(ctx, "?" TEST_RAND_PROPERTY)
+            || !(mod = OSSL_PROVIDER_load(ctx, "ed301_mldsa87"))
+            || !(gen = EVP_PKEY_CTX_new_from_name(ctx, "MLDSA87-Ed301-SHAKE256", NULL))
+            || EVP_PKEY_keygen_init(gen) != 1 || EVP_PKEY_keygen(gen, &key) != 1)
+        goto done;
+    memset(sentinel, 0xa5, sizeof(sentinel));
+    memcpy(sig, sentinel, sizeof(sig));
+    if (EVP_DigestSignInit_ex(md, NULL, NULL, ctx, NULL, key, NULL) != 1)
+        goto done;
+    ERR_clear_error();
+    before = test_rand_generate_calls;
+    test_rand_fail = 1;
+    rc = EVP_DigestSign(md, sig, &len, message, sizeof(message));
+    test_rand_fail = 0;
+    ok = rc == 0 && test_rand_generate_calls > before && ERR_peek_error() != 0
+        && len == 0 && memcmp(sig, sentinel, sizeof(sig)) == 0;
+    ERR_clear_error();
+    len = sizeof(sig);
+    ok = ok && EVP_DigestSignInit_ex(md, NULL, NULL, ctx, NULL, key, NULL) == 1
+        && EVP_DigestSign(md, sig, &len, message, sizeof(message)) == 1
+        && len == sizeof(sig);
+done:
+    EVP_MD_CTX_free(md);
+    EVP_PKEY_CTX_free(gen);
+    EVP_PKEY_free(key);
+    OSSL_PROVIDER_unload(mod);
+    OSSL_PROVIDER_unload(deflt);
+    OSSL_PROVIDER_unload(rng);
+    OSSL_LIB_CTX_free(ctx);
+    return ok;
+}
+
 int main(void)
 {
     ED301V2_REQUIRE_RUNTIME_BINDING();
@@ -417,6 +467,8 @@ int main(void)
     int condition_ready = 0;
     int synchronization_ready = 0;
 
+    ED301V2_CHECK(composite_rand_failure(),
+        "Composite RAND failure reports error, leaves output untouched and recovers");
     ED301V2_CHECK(ed301_first_load_has_no_child_fallback(),
         "Ed301-first load remains keygen-disabled until application RAND "
         "becomes available");

@@ -55,7 +55,8 @@
 
 #ifdef ED301_SUPPORTED_HEADERS
 
-#include "param_helpers.h"
+#include "../../../common/param_helpers.h"
+#include "../../../common/core_version.h"
 #include "provider_internal.h"
 
 #define ED301_COMPONENT_SEED ((size_t)38)
@@ -82,7 +83,6 @@
 # include "../../../common/generated_ed301_profile.h"
 #endif
 #define ED301V2_MAX_CONTEXT_BYTES ((size_t)255)
-#define ED301V2_PKCS8_SALT_BYTES ((size_t)16)
 #define ED301V2_BITS 301
 #define ED301V2_SECURITY_BITS 149
 #define ED301V2_TLS_VERSION_1_3 0x0304
@@ -171,7 +171,6 @@
 #endif
 
 static const char ED301V2_PROVIDER_NAME[] = CURVE301_DISPLAY_NAME " v2 Provider";
-static const char ED301V2_PROVIDER_VERSION[] = "0.2.0";
 static const char ED301V2_PROVIDER_BUILDINFO[] =
     ED301V2_PROVIDER_BASENAME "; headers: " OPENSSL_VERSION_TEXT;
 static const char ED301V2_ALGORITHM_NAME[] = CURVE301_DISPLAY_NAME;
@@ -566,7 +565,7 @@ static int ed301v2_key_import(
             || (!wants_private && !wants_public))
         goto invalid;
 
-    if (wants_private && !ed301v2_param_get_strict_octet_string(
+    if (wants_private && !curve301_param_get_strict_octet_string(
             params,
             OSSL_PKEY_PARAM_PRIV_KEY,
             &private_key,
@@ -575,7 +574,7 @@ static int ed301v2_key_import(
             wants_private && !wants_public))
         goto invalid;
 
-    if (wants_public && !ed301v2_param_get_strict_octet_string(
+    if (wants_public && !curve301_param_get_strict_octet_string(
             params,
             OSSL_PKEY_PARAM_PUB_KEY,
             &public_key,
@@ -719,16 +718,16 @@ static int ed301v2_key_get_params(void *key_data, OSSL_PARAM params[])
             || key->inner == NULL || params == NULL)
         goto cleanup;
 
-    if (!ed301v2_param_set_optional_int(
+    if (!curve301_param_set_optional_int(
             OSSL_PARAM_locate(params, OSSL_PKEY_PARAM_BITS),
             ED301V2_BITS)
-            || !ed301v2_param_set_optional_int(
+            || !curve301_param_set_optional_int(
                 OSSL_PARAM_locate(params, OSSL_PKEY_PARAM_SECURITY_BITS),
                 ED301V2_SECURITY_BITS)
-            || !ed301v2_param_set_optional_int(
+            || !curve301_param_set_optional_int(
                 OSSL_PARAM_locate(params, OSSL_PKEY_PARAM_MAX_SIZE),
                 (int)ED301V2_SIGNATURE_BYTES)
-            || !ed301v2_param_set_optional_utf8_string(
+            || !curve301_param_set_optional_utf8_string(
                 OSSL_PARAM_locate(params, OSSL_PKEY_PARAM_MANDATORY_DIGEST),
                 ""))
         goto cleanup;
@@ -739,11 +738,11 @@ static int ed301v2_key_get_params(void *key_data, OSSL_PARAM params[])
     if (public_param != NULL || encoded_public_param != NULL) {
         if (key->provider->rust->key_has(key->inner, 0, 1) == 1) {
             if (!ed301v2_get_material(key, 0, public_key)
-                    || !ed301v2_param_set_optional_octet_string(
+                    || !curve301_param_set_optional_octet_string(
                         public_param,
                         public_key,
                         sizeof(public_key))
-                    || !ed301v2_param_set_optional_octet_string(
+                    || !curve301_param_set_optional_octet_string(
                         encoded_public_param,
                         public_key,
                         sizeof(public_key)))
@@ -755,7 +754,7 @@ static int ed301v2_key_get_params(void *key_data, OSSL_PARAM params[])
     if (private_param != NULL
             && key->provider->rust->key_has(key->inner, 1, 0) == 1) {
         if (!ed301v2_get_material(key, 1, private_key)
-                || !ed301v2_param_set_optional_octet_string(
+                || !curve301_param_set_optional_octet_string(
                     private_param,
                     private_key,
                     sizeof(private_key)))
@@ -792,7 +791,7 @@ static int ed301v2_key_set_params(void *key_data, const OSSL_PARAM params[])
                 params,
                 OSSL_PKEY_PARAM_ENCODED_PUBLIC_KEY) == NULL)
         return 1;
-    if (!ed301v2_param_get_strict_octet_string(
+    if (!curve301_param_get_strict_octet_string(
             params,
             OSSL_PKEY_PARAM_ENCODED_PUBLIC_KEY,
             &public_key,
@@ -1187,7 +1186,7 @@ static int ed301v2_signature_get_context_params(
     if (params == NULL)
         return 1;
 
-    if (!ed301v2_param_set_optional_octet_string(
+    if (!curve301_param_set_optional_octet_string(
             OSSL_PARAM_locate(params, OSSL_SIGNATURE_PARAM_ALGORITHM_ID),
             ED301V2_ALGORITHM_ID_DER,
             sizeof(ED301V2_ALGORITHM_ID_DER)))
@@ -1208,7 +1207,7 @@ static int ed301v2_signature_get_context_params(
             || context_length > sizeof(context))
         return 0;
 #endif
-    return ed301v2_param_set_optional_octet_string(
+    return curve301_param_set_optional_octet_string(
         context_parameter, context, context_length);
 }
 
@@ -1875,16 +1874,16 @@ static int ed301v2_provider_get_params(
     if (provider == NULL)
         return 0;
 
-    if (!ed301v2_param_set_optional_utf8_ptr(
+    if (!curve301_param_set_optional_utf8_ptr(
             OSSL_PARAM_locate(params, OSSL_PROV_PARAM_NAME),
             ED301V2_PROVIDER_NAME)
-            || !ed301v2_param_set_optional_utf8_ptr(
+            || !curve301_param_set_optional_utf8_ptr(
                 OSSL_PARAM_locate(params, OSSL_PROV_PARAM_VERSION),
-                ED301V2_PROVIDER_VERSION)
-            || !ed301v2_param_set_optional_utf8_ptr(
+                CURVE301_PROVIDER_VERSION)
+            || !curve301_param_set_optional_utf8_ptr(
                 OSSL_PARAM_locate(params, OSSL_PROV_PARAM_BUILDINFO),
                 ED301V2_PROVIDER_BUILDINFO)
-            || !ed301v2_param_set_optional_int(
+            || !curve301_param_set_optional_int(
                 OSSL_PARAM_locate(params, OSSL_PROV_PARAM_STATUS),
                 1))
         return 0;
@@ -1944,47 +1943,12 @@ static const OSSL_DISPATCH ED301V2_PROVIDER_DISPATCH[] = {
     { 0, NULL }
 };
 
-static int ed301v2_parse_version_component(
-    const char **cursor,
-    unsigned int *value)
-{
-    const char *position;
-    unsigned int parsed = 0;
-
-    if (cursor == NULL || *cursor == NULL || value == NULL)
-        return 0;
-    position = *cursor;
-    if (*position < '0' || *position > '9')
-        return 0;
-    do {
-        unsigned int digit = (unsigned int)(*position - '0');
-
-        if (parsed > (UINT_MAX - digit) / 10U)
-            return 0;
-        parsed = parsed * 10U + digit;
-        position++;
-    } while (*position >= '0' && *position <= '9');
-    *cursor = position;
-    *value = parsed;
-    return 1;
-}
-
 static int ed301v2_core_version_text_is_supported(const char *core_version)
 {
-    const char *cursor = core_version;
-    unsigned int major = 0;
-    unsigned int minor = 0;
-    unsigned int patch = 0;
+    unsigned int major, minor, patch;
 
-    if (!(ed301v2_parse_version_component(&cursor, &major)
-            && *cursor++ == '.'
-            && ed301v2_parse_version_component(&cursor, &minor)
-            && *cursor++ == '.'
-            && ed301v2_parse_version_component(&cursor, &patch)
-            && *cursor == '\0'))
-        return 0;
-
-    if (major != ED301V2_SUPPORTED_CORE_MAJOR)
+    if (!curve301_parse_core_version(core_version, &major, &minor, &patch)
+            || major != ED301V2_SUPPORTED_CORE_MAJOR)
         return 0;
     return minor > ED301V2_MINIMUM_CORE_MINOR
         || (minor == ED301V2_MINIMUM_CORE_MINOR
@@ -1995,18 +1959,7 @@ static int ed301v2_core_version_is_supported(
     const OSSL_CORE_HANDLE *handle,
     OSSL_FUNC_core_get_params_fn *get_params)
 {
-    char *core_version = NULL;
-    OSSL_PARAM parameters[] = {
-        OSSL_PARAM_utf8_ptr(
-            OSSL_PROV_PARAM_CORE_VERSION,
-            &core_version,
-            0),
-        OSSL_PARAM_END
-    };
-
-    return handle != NULL && get_params != NULL
-        && get_params(handle, parameters) == 1
-        && ed301v2_core_version_text_is_supported(core_version);
+    return ed301v2_core_version_text_is_supported(curve301_core_version(handle, get_params));
 }
 
 /* ------------------------------------------------------------------ */

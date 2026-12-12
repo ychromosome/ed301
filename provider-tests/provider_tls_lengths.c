@@ -11,6 +11,7 @@
 #include "../provider/common/generated_x301_profile.h"
 
 static int received_cv;
+static int alert_sender, alert_description;
 
 static void observe(int write_p, int version, int type, const void *data,
     size_t length, SSL *ssl, void *argument)
@@ -18,8 +19,11 @@ static void observe(int write_p, int version, int type, const void *data,
     const unsigned char *bytes = data;
 
     (void)version;
-    (void)ssl;
     (void)argument;
+    if (write_p && type == SSL3_RT_ALERT && length == 2 && bytes[0] == SSL3_AL_FATAL) {
+        alert_sender = SSL_is_server(ssl) ? 1 : 2;
+        alert_description = bytes[1];
+    }
     if (!write_p && type == SSL3_RT_HANDSHAKE && length >= 4
             && bytes[0] == SSL3_MT_CERTIFICATE_VERIFY)
         received_cv++;
@@ -80,16 +84,17 @@ static void run_case(OSSL_LIB_CTX *libctx, EVP_PKEY *key, X509 *certificate,
     unsigned long failure = 0;
 
     received_cv = 0;
+    alert_sender = alert_description = 0;
     if (server_ctx == NULL || client_ctx == NULL
             || SSL_CTX_use_certificate(server_ctx, certificate) != 1
             || SSL_CTX_use_PrivateKey(server_ctx, key) != 1
             || X509_STORE_add_cert(SSL_CTX_get_cert_store(client_ctx), certificate) != 1)
         goto done;
     SSL_CTX_set_verify(client_ctx, SSL_VERIFY_PEER, NULL);
-    SSL_CTX_set_msg_callback(client_ctx, observe);
     for (int side = 0; side < 2; side++) {
         SSL_CTX *ctx = side ? server_ctx : client_ctx;
 
+        SSL_CTX_set_msg_callback(ctx, observe);
         if (SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION) != 1
                 || SSL_CTX_set_max_proto_version(ctx, TLS1_3_VERSION) != 1
                 || SSL_CTX_set_ciphersuites(ctx, "TLS_AES_256_GCM_SHA384") != 1
@@ -142,18 +147,22 @@ static void run_case(OSSL_LIB_CTX *libctx, EVP_PKEY *key, X509 *certificate,
         }
     }
     if (delta == 0) {
-        ED301V2_CHECK(finished && received_cv == 1 && SSL_get_verify_result(client) == X509_V_OK
+        ED301V2_CHECK(finished && received_cv == 1 && !alert_sender
+                && SSL_get_verify_result(client) == X509_V_OK
                 && SSL_get_negotiated_group(client) == (TLSEXT_nid_unknown | group)
                 && SSL_get_negotiated_group(server) == (TLSEXT_nid_unknown | group),
             "%s: unchanged length positive handshake", group_name);
     } else {
+        /* Inconsistent framing, not a well-framed invalid KEM value. */
         ED301V2_CHECK(mutated && !finished && failed_endpoint == mutation_direction
+                && alert_sender == failed_endpoint && alert_description == SSL_AD_DECODE_ERROR
                 && ERR_GET_LIB(failure) == ERR_LIB_SSL && ERR_GET_REASON(failure) == SSL_R_LENGTH_MISMATCH
                 && received_cv == 0,
             "%s: direction=%d declared share length %+d rejected before peer authentication", group_name, mutation_direction, delta);
     }
-    printf("TLS_LENGTH group=%s direction=%d delta=%d mutated=%d handshake=%d reason=%d\n",
-        group_name, mutation_direction, delta, mutated, finished, ERR_GET_REASON(failure));
+    printf("TLS_LENGTH group=%s direction=%d delta=%d mutated=%d handshake=%d reason=%d alert=%d\n",
+        group_name, mutation_direction, delta, mutated, finished, ERR_GET_REASON(failure),
+        alert_description);
 done:
     ED301V2_CHECK(setup, "%s: length-control endpoints configured", group_name);
     if (!setup) {

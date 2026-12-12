@@ -9,12 +9,13 @@ use build_support::{
 fn main() {
     println!("cargo:rerun-if-changed=c/provider_shim.c");
     println!("cargo:rerun-if-changed=c/hybrid_kem.c");
-    println!("cargo:rerun-if-changed=c/param_helpers.h");
+    println!("cargo:rerun-if-changed=../../common/core_version.h");
     println!("cargo:rerun-if-changed=../../common/build_support.rs");
     println!("cargo:rerun-if-changed=../../common/param_helpers.h");
     println!("cargo:rerun-if-changed=c/provider_internal.h");
     println!("cargo:rerun-if-changed=../../common/generated_x301_profile.h");
     println!("cargo:rerun-if-changed=../../common/provider_codec.h");
+    println!("cargo:rerun-if-changed=../../common/codec_oid_offsets.h");
     println!("cargo:rerun-if-changed=../../common/encoder_params.h");
     println!("cargo:rerun-if-changed=../../common/provider_rand.h");
     for name in [
@@ -52,6 +53,10 @@ fn main() {
     );
 
     let mut build = cc::Build::new();
+    build.define(
+        "CURVE301_PROVIDER_VERSION",
+        concat!("\"", env!("CARGO_PKG_VERSION"), "\""),
+    );
     let hybrid = env::var_os("CARGO_FEATURE_TLS_X301_MLKEM1024").is_some();
     let sanitizer = env::var_os("CARGO_FEATURE_TEST_SANITIZER").is_some();
     assert!(

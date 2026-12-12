@@ -10,12 +10,13 @@ fn main() {
     println!("cargo:rerun-if-changed=c/provider_shim.c");
     println!("cargo:rerun-if-changed=c/composite_mldsa87.h");
     println!("cargo:rerun-if-changed=../../common/generated_composite_profile.h");
-    println!("cargo:rerun-if-changed=c/param_helpers.h");
+    println!("cargo:rerun-if-changed=../../common/core_version.h");
     println!("cargo:rerun-if-changed=../../common/build_support.rs");
     println!("cargo:rerun-if-changed=../../common/param_helpers.h");
     println!("cargo:rerun-if-changed=c/provider_internal.h");
     println!("cargo:rerun-if-changed=../../common/generated_ed301_profile.h");
     println!("cargo:rerun-if-changed=../../common/provider_codec.h");
+    println!("cargo:rerun-if-changed=../../common/codec_oid_offsets.h");
     println!("cargo:rerun-if-changed=../../common/encoder_params.h");
     println!("cargo:rerun-if-changed=../../common/provider_rand.h");
     for name in [
@@ -47,6 +48,10 @@ fn main() {
     );
 
     let mut build = cc::Build::new();
+    build.define(
+        "CURVE301_PROVIDER_VERSION",
+        concat!("\"", env!("CARGO_PKG_VERSION"), "\""),
+    );
     let failpoint = env::var_os("CARGO_FEATURE_TEST_FAILPOINT").is_some();
     let pki_experiment = env::var_os("CARGO_FEATURE_PKI_EXPERIMENT").is_some();
     let tls_experiment = env::var_os("CARGO_FEATURE_TLS_EXPERIMENT").is_some();
@@ -70,6 +75,9 @@ fn main() {
     }
     if composite {
         build.define("ED301V2_COMPOSITE_MLDSA87", "1");
+        if env::var_os("CARGO_FEATURE_SECRET_TAINT_INSTRUMENTATION").is_some() {
+            build.define("ED301V2_COMPOSITE_SEED_TAINT_TEST", "1");
+        }
     }
     if tls_experiment || composite {
         build.define("ED301V2_TLS_EXPERIMENT_ARTIFACT", "1");

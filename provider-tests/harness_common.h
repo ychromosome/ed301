@@ -29,6 +29,7 @@
 
 #include "v2_generation_policy.h"
 
+#define ED301_COMPOSITE_SIG_BYTES ((size_t)4703)
 #if defined(ED301_COMPOSITE_TEST)
 # define ED301V2_ALG "MLDSA87-Ed301-SHAKE256"
 # define ED301V2_OID_TEXT "1.3.6.1.4.1.66282.301.7"
@@ -40,7 +41,7 @@
 # define ED301V2_PKI_PROP ED301V2_PROP
 # define ED301V2_SEED_BYTES ((size_t)70)
 # define ED301V2_PUB_BYTES ((size_t)2630)
-# define ED301V2_SIG_BYTES ((size_t)4703)
+# define ED301V2_SIG_BYTES ED301_COMPOSITE_SIG_BYTES
 #elif defined(X301_CODEC_TEST)
 # define ED301V2_ALG "X301"
 # define ED301V2_OID_TEXT "1.3.6.1.4.1.66282.301.6"

@@ -45,6 +45,33 @@ The first candidate to pass the signed selection rule was `a = 247399²`
 at counter `c = 246492`. See the [certificates and verification tools](math)
 and [selection criteria](docs/MATHEMATICS.md).
 
+## Performance
+
+These measurements used the [portable H4 build](https://github.com/ychromosome/ed301/tree/578c6d8948ae65d19036c21ca6c2a217135553bb)
+on 12 December 2026, before the final v0.3 provider changes. Times are
+medians of batch means on an AMD Ryzen 9 5950X, one thread pinned to CPU 2.
+
+| Operation | OpenSSL 3.5.8 (µs) | OpenSSL 4.0.3 (µs) |
+| --- | ---: | ---: |
+| Ed301 · sign | 23.1 | 23.1 |
+| Ed301 · verify with a reused key | 49.3 | 49.1 |
+| Ed301 · import a public key and verify once | 92.9 | 92.7 |
+| ML-DSA-87 + Ed301 · sign | 928.3 | 899.5 |
+| ML-DSA-87 + Ed301 · verify | 273.3 | 270.7 |
+| X301 · derive a shared secret | 54.7 | 54.3 |
+| X301MLKEM1024 · encapsulate | 96.9 | 109.5 |
+| X301MLKEM1024 · decapsulate | 86.6 | 104.7 |
+| TLS 1.3 · Ed301 with X301MLKEM1024 | 650.9 | 677.6 |
+
+The signature rows use 64-byte messages and include EVP initialization.
+Ed301 prepares a verification table once per public key. Signing hashes
+the message twice: for 1 MiB, Ed301 took 4.12 ms on OpenSSL 3.5.8 and
+4.13 ms on 4.0.3.
+
+Key exchange uses prepared contexts. The full TLS handshake includes both
+endpoints in memory, without network latency.
+See [benchmark commands and earlier comparisons](docs/BENCHMARKS.md).
+
 ## Repository layout
 
 | Path | Contents |
@@ -63,8 +90,9 @@ and [selection criteria](docs/MATHEMATICS.md).
 
 ## Building and testing
 
-Requirements: Rust 1.91 or later, Python 3.10 or later, gcc, OpenSSL 3.5.7+
-or 4.0.1+ with headers, and access to crates.io. Valgrind with its headers is
+Requirements: Rust 1.91 or later, Python 3.10 or later, gcc, OpenSSL 3.5
+(from 3.5.7) or 4.0 (from 4.0.1) with headers and CLI, and access to crates.io
+or a populated Cargo cache. Valgrind with its headers is
 needed for the taint harnesses, libsodium with its headers for the benchmarks.
 
 ```sh
@@ -83,6 +111,10 @@ python3 -I provider-tests/run.py --workdir /tmp/ed301-provider
 
 # Secret-dependent branches and memory accesses, under Valgrind
 python3 -I rust/run_secret_taint.py
+
+# Separate test build for the retained composite seed, using the suite above
+python3 -I provider-tests/run_o5_focused.py --openssl-prefix /usr \
+    --provider-workdir /tmp/ed301-provider --workdir /tmp/ed301-o5
 ```
 
 Three vector sets follow external test patterns: a 1024-case signing KAT in
@@ -94,13 +126,26 @@ edge-case shared secrets, special public and private keys).
 `tools/generate_external_pattern_vectors.py` regenerates them; the X301 set
 needs PARI/GP.
 
-## Performance
-
-See [benchmark commands and historical results](docs/BENCHMARKS.md).
-Compare fresh and reused keys separately: Ed301 prepares a verification
-table once per key and hashes the entire message twice when signing.
-
 ## Security notes
+
+### Known limits of v0.3
+
+This release is experimental and unsuitable for production. The composite
+is a private profile based on RFC 10073 and is not registered there.
+O-5 remains open. Constant-time execution has not been established for the
+whole chain. Memcheck reports remain in OpenSSL's ML-DSA key import and
+signing and in Base64 encoding during unencrypted private PEM export.
+See the [integration guide](docs/INTEGRATION.md) for export options.
+
+v0.3 identifies this source release, not the version of every component.
+The OpenSSL modules report their Cargo package version (0.2.0); the Rust
+cores are 0.1.0. The v2 suffix identifies the algorithm generation.
+
+The `--ed301-bmi` switch is for nonportable x86-64 tests only. Modules
+built with it are unsupported in v0.3. They require BMI1 and BMI2 and do
+not check CPU support at runtime (O-8 remains open).
+
+### Scope of the checks
 
 - The Rust cores are designed to avoid secret-dependent branches and
   memory accesses. The [Valgrind checks](rust/README.md#security-properties)

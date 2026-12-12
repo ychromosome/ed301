@@ -225,7 +225,8 @@ int main(int argc, char **argv)
         if (decaps == NULL || EVP_PKEY_decapsulate_init(decaps, NULL) <= 0
                 || EVP_PKEY_decapsulate(decaps, received, &output_length,
                     ciphertext, ciphertext_length) <= 0
-                || output_length != shared_length)
+                || output_length != shared_length
+                || CRYPTO_memcmp(received, shared, shared_length) != 0)
             goto done;
     }
 

@@ -4,7 +4,7 @@
  * Sources:
  *   - FIPS 203 through the ML-KEM-1024 implementation selected by the child
  *     library context;
- *   - RFC 10024 (ML-KEM-first key-share/shared-secret ordering);
+ *   - RFC 10024 §4 (ML-KEM first as in X25519MLKEM768, not the NIST curves);
  *   - RFC 9954 (hybrid TLS concatenation/failure model);
  *   - docs/INTEGRATION.md (hybrid key-share layout);
  *   - OpenSSL provider-kem(7), provider-keymgmt(7), provider-base(7).

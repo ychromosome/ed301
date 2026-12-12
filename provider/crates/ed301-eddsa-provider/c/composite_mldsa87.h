@@ -6,6 +6,11 @@
 #ifndef ED301_COMPOSITE_MLDSA87_H
 #define ED301_COMPOSITE_MLDSA87_H
 
+#ifdef ED301V2_COMPOSITE_SEED_TAINT_TEST
+# include <stdlib.h>
+# include <valgrind/memcheck.h>
+#endif
+
 #define ML87_NAME "ML-DSA-87"
 #define ML87_LABEL "COMPSIG-MLDSA87-Ed301-SHAKE256"
 #define ML87_PREFIX "CompositeAlgorithmSignatures2025"
@@ -89,6 +94,11 @@ static int composite_import(ED301V2_KEY *key, const unsigned char *priv,
         key->ml_private = candidate;
         candidate = NULL;
         memcpy(key->ml_seed, priv, ML87_SEED_BYTES);
+#ifdef ED301V2_COMPOSITE_SEED_TAINT_TEST
+        /* Focused O-5 test only. Mark the retained copy after native import. */
+        if (getenv("ED301_TEST_TAINT_ML_SEED") != NULL)
+            (void)VALGRIND_MAKE_MEM_UNDEFINED(key->ml_seed, ML87_SEED_BYTES);
+#endif
     }
     EVP_PKEY_free(candidate);
     memcpy(key->ml_public, derived, sizeof(derived));

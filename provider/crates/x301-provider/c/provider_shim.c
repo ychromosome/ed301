@@ -32,6 +32,7 @@
 #else
 
 #include "provider_internal.h"
+#include "../../../common/core_version.h"
 #include "../../../common/generated_x301_profile.h"
 
 #define CURVE301_PROVIDER_CONTEXT X301_PROVIDER_CONTEXT
@@ -89,7 +90,6 @@ static const char X301_PROVIDER_NAME[] = "X301 v2 Provider (failpoint)";
 #else
 static const char X301_PROVIDER_NAME[] = "X301 v2 Provider";
 #endif
-static const char X301_PROVIDER_VERSION[] = "0.2.0";
 #if defined(X301_ENABLE_HYBRID_MLKEM1024)
 static const char X301_PROVIDER_BUILDINFO[] =
     "raw X301-v2 plus X301MLKEM1024 KEYMGMT/KEM/TLS-GROUP";
@@ -362,7 +362,7 @@ static int x301_key_import(
             || (!wants_private && !wants_public))
         return 0;
 
-    if (wants_private && !x301_param_get_strict_octet_string(
+    if (wants_private && !curve301_param_get_strict_octet_string(
             params,
             OSSL_PKEY_PARAM_PRIV_KEY,
             &private_key,
@@ -370,7 +370,7 @@ static int x301_key_import(
             X301_BYTES,
             wants_private && !wants_public))
         goto invalid;
-    if (wants_public && !x301_param_get_strict_octet_string(
+    if (wants_public && !curve301_param_get_strict_octet_string(
             params,
             OSSL_PKEY_PARAM_PUB_KEY,
             &public_key,
@@ -508,13 +508,13 @@ static int x301_key_get_params(void *key_data, OSSL_PARAM params[])
     if (key == NULL || key->provider == NULL || key->inner == NULL
             || params == NULL)
         goto cleanup;
-    if (!x301_param_set_optional_int(
+    if (!curve301_param_set_optional_int(
             OSSL_PARAM_locate(params, OSSL_PKEY_PARAM_BITS),
             X301_BITS)
-            || !x301_param_set_optional_int(
+            || !curve301_param_set_optional_int(
                 OSSL_PARAM_locate(params, OSSL_PKEY_PARAM_SECURITY_BITS),
                 X301_SECURITY_BITS)
-            || !x301_param_set_optional_int(
+            || !curve301_param_set_optional_int(
                 OSSL_PARAM_locate(params, OSSL_PKEY_PARAM_MAX_SIZE),
                 (int)X301_BYTES))
         goto cleanup;
@@ -525,9 +525,9 @@ static int x301_key_get_params(void *key_data, OSSL_PARAM params[])
     if (public_param != NULL || encoded_public_param != NULL) {
         if (key->provider->rust->key_get_public(
                 key->inner, public_key, sizeof(public_key)) != 1
-                || !x301_param_set_optional_octet_string(
+                || !curve301_param_set_optional_octet_string(
                     public_param, public_key, sizeof(public_key))
-                || !x301_param_set_optional_octet_string(
+                || !curve301_param_set_optional_octet_string(
                     encoded_public_param, public_key, sizeof(public_key)))
             goto cleanup;
     }
@@ -537,7 +537,7 @@ static int x301_key_get_params(void *key_data, OSSL_PARAM params[])
             && key->provider->rust->key_has(key->inner, 1, 0) == 1) {
         if (key->provider->rust->key_get_private(
                 key->inner, private_key, sizeof(private_key)) != 1
-                || !x301_param_set_optional_octet_string(
+                || !curve301_param_set_optional_octet_string(
                     private_param, private_key, sizeof(private_key)))
             goto cleanup;
     }
@@ -570,7 +570,7 @@ static int x301_key_set_params(void *key_data, const OSSL_PARAM params[])
             || OSSL_PARAM_locate_const(
                 params, OSSL_PKEY_PARAM_ENCODED_PUBLIC_KEY) == NULL)
         return 1;
-    if (!x301_param_get_strict_octet_string(
+    if (!curve301_param_get_strict_octet_string(
             params,
             OSSL_PKEY_PARAM_ENCODED_PUBLIC_KEY,
             &public_key,
@@ -1196,16 +1196,16 @@ static int x301_provider_get_params(
 
     if (provider == NULL || params == NULL)
         return 0;
-    return x301_param_set_optional_utf8_ptr(
+    return curve301_param_set_optional_utf8_ptr(
                OSSL_PARAM_locate(params, OSSL_PROV_PARAM_NAME),
                X301_PROVIDER_NAME)
-        && x301_param_set_optional_utf8_ptr(
+        && curve301_param_set_optional_utf8_ptr(
                OSSL_PARAM_locate(params, OSSL_PROV_PARAM_VERSION),
-               X301_PROVIDER_VERSION)
-        && x301_param_set_optional_utf8_ptr(
+               CURVE301_PROVIDER_VERSION)
+        && curve301_param_set_optional_utf8_ptr(
                OSSL_PARAM_locate(params, OSSL_PROV_PARAM_BUILDINFO),
                X301_PROVIDER_BUILDINFO)
-        && x301_param_set_optional_int(
+        && curve301_param_set_optional_int(
                OSSL_PARAM_locate(params, OSSL_PROV_PARAM_STATUS),
                1);
 }
@@ -1274,51 +1274,14 @@ static const OSSL_DISPATCH X301_PROVIDER_DISPATCH[] = {
     { 0, NULL }
 };
 
-static int x301_parse_decimal_component(
-    const char **cursor,
-    unsigned int *value)
-{
-    const char *position;
-    unsigned int accumulator = 0;
-
-    if (cursor == NULL || *cursor == NULL || value == NULL)
-        return 0;
-    position = *cursor;
-    if (*position < '0' || *position > '9')
-        return 0;
-    do {
-        unsigned int digit = (unsigned int)(*position - '0');
-        if (accumulator > (UINT_MAX - digit) / 10U)
-            return 0;
-        accumulator = accumulator * 10U + digit;
-        position++;
-    } while (*position >= '0' && *position <= '9');
-    *cursor = position;
-    *value = accumulator;
-    return 1;
-}
-
 static int x301_core_version_is_supported(
     const OSSL_CORE_HANDLE *handle,
     OSSL_FUNC_core_get_params_fn *get_params)
 {
-    char *core_version = NULL;
-    const char *cursor;
-    unsigned int major;
-    unsigned int minor;
-    OSSL_PARAM parameters[] = {
-        OSSL_PARAM_utf8_ptr(OSSL_PROV_PARAM_CORE_VERSION, &core_version, 0),
-        OSSL_PARAM_END
-    };
+    unsigned int major, minor;
 
-    if (handle == NULL || get_params == NULL
-            || get_params(handle, parameters) != 1
-            || core_version == NULL)
-        return 0;
-    cursor = core_version;
-    if (!x301_parse_decimal_component(&cursor, &major) || *cursor++ != '.'
-            || !x301_parse_decimal_component(&cursor, &minor)
-            || (*cursor != '.' && *cursor != '\0'))
+    if (!curve301_parse_core_version(curve301_core_version(handle, get_params),
+            &major, &minor, NULL))
         return 0;
 #if defined(X301_ENABLE_HYBRID_MLKEM1024)
     if (major == 3U && minor < 5U)

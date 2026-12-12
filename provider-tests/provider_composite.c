@@ -398,26 +398,43 @@ static void test_key_ownership(OSSL_LIB_CTX *libctx)
 static void test_nested_selection(OSSL_LIB_CTX *libctx, EVP_PKEY *source)
 {
     unsigned char pub[ED301V2_PUB_BYTES];
+    unsigned char sig[ED301V2_SIG_BYTES];
+    size_t siglen = sizeof(sig);
     size_t publen = sizeof(pub);
     EVP_PKEY *blocked = NULL, *restored = NULL;
     EVP_PKEY_CTX *outer = NULL, *ml = NULL;
+    EVP_MD_CTX *sign = EVP_MD_CTX_new();
+    EVP_MD *shake = NULL;
 
     /* No global property change. Exclude the nested provider only in this
      * private test libctx, then require a fresh import after restoring it. */
-    int ready = EVP_PKEY_get_raw_public_key(source, pub, &publen) == 1
+    int ready = sign != NULL
+        && EVP_DigestSignInit_ex(sign, NULL, NULL, libctx, ED301V2_PROP, source, NULL) == 1
+        && EVP_PKEY_get_raw_public_key(source, pub, &publen) == 1
         && publen == sizeof(pub) && EVP_set_default_properties(libctx, ED301V2_PROP) == 1;
     if (ready) {
         outer = EVP_PKEY_CTX_new_from_name(libctx, ED301V2_ALG, NULL);
         ml = EVP_PKEY_CTX_new_from_name(libctx, "ML-DSA-87", NULL);
         blocked = ed301v2_key_from_public(libctx, pub, publen);
+        shake = EVP_MD_fetch(libctx, "SHAKE256", NULL);
     }
     ED301V2_CHECK(ready && outer != NULL && ml == NULL && blocked == NULL,
         "nested ML-DSA import respects mirrored provider selection");
     ERR_clear_error();
+    /* A pre-bound key does not pin the representative's SHAKE256 fetch. */
+    ED301V2_CHECK(ready && shake == NULL
+            && EVP_DigestSign(sign, sig, &siglen, message, sizeof(message)) == 0
+            && siglen == 0 && ERR_peek_error() != 0,
+        "signing cannot continue with the nested algorithms excluded");
+    ERR_clear_error();
     if (EVP_set_default_properties(libctx, NULL) == 1 && ready)
         restored = ed301v2_key_from_public(libctx, pub, publen);
-    ED301V2_CHECK(restored != NULL && EVP_PKEY_eq(source, restored) == 1,
-        "fresh import succeeds after restoring the private context");
+    ED301V2_CHECK(restored != NULL && EVP_PKEY_eq(source, restored) == 1
+            && ed301v2_digest_sign(libctx, source, message, sizeof(message), sig)
+            && ed301v2_digest_verify(libctx, restored, message, sizeof(message), sig, sizeof(sig)),
+        "new operations succeed after restoring the private context");
+    EVP_MD_free(shake);
+    EVP_MD_CTX_free(sign);
     EVP_PKEY_CTX_free(ml);
     EVP_PKEY_CTX_free(outer);
     EVP_PKEY_free(blocked);

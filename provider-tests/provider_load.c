@@ -383,5 +383,21 @@ int main(void)
             PARALLEL_THREADS, PARALLEL_ROUNDS);
     }
 
+    /* Check the artifacts, not just the constants in the compiled-in shims. */
+    const char *const modules[] = { "ed301_eddsa_v2", "ed301_eddsa_v2_tls",
+        "ed301_mldsa87", "x301_v2", "x301_v2_tls" };
+    for (size_t i = 0; i < sizeof(modules) / sizeof(modules[0]); ++i) {
+        OSSL_LIB_CTX *ctx = OSSL_LIB_CTX_new();
+        OSSL_PROVIDER *mod = ctx == NULL ? NULL : OSSL_PROVIDER_load(ctx, modules[i]);
+        char *version = NULL;
+        OSSL_PARAM params[] = {
+            OSSL_PARAM_utf8_ptr(OSSL_PROV_PARAM_VERSION, &version, 0), OSSL_PARAM_END
+        };
+        ED301V2_CHECK(mod != NULL && OSSL_PROVIDER_get_params(mod, params) == 1
+                && version != NULL && strcmp(version, CURVE301_PROVIDER_VERSION) == 0,
+            "%s reports the Cargo package version", modules[i]);
+        OSSL_PROVIDER_unload(mod);
+        OSSL_LIB_CTX_free(ctx);
+    }
     return ed301v2_summary("provider_load");
 }

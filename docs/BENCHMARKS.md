@@ -74,6 +74,11 @@ python3 -I provider-tests/run.py --workdir /tmp/ed301-provider
 python3 -I benchmarks/run.py --modules /tmp/ed301-provider/modules --workdir /tmp/ed301-bench
 ```
 
+`--pqc` adds ML-DSA-87, MLDSA87-Ed301-SHAKE256, ML-KEM-1024 and
+X301MLKEM1024 to the EVP tables. It needs the composite and X301 TLS modules.
+Encapsulation and decapsulation reuse initialized contexts; neither includes
+the TLS handshake. The historical numbers above exclude these cases.
+
 `benchmarks/run.py` builds the Rust, EVP and libsodium harnesses. The
 signature comparison uses 64-byte messages. For large inputs, measure
 message sizes separately: signing processes the message twice with SHAKE256.

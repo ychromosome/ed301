@@ -14,6 +14,7 @@
 #include <time.h>
 
 #include "harness_common.h"
+#include "pki_fixtures.h"
 #include "strict_pki.h"
 #include "vectors.h"
 
@@ -35,27 +36,9 @@ static X509_NAME *make_name(const char *common_name)
     return name;
 }
 
-static int add_extension(X509 *cert, int nid, const char *value)
-{
-    X509V3_CTX ctx;
-    X509_EXTENSION *extension;
-
-    X509V3_set_ctx_nodb(&ctx);
-    X509V3_set_ctx(&ctx, cert, cert, NULL, NULL, 0);
-    extension = X509V3_EXT_conf_nid(NULL, &ctx, nid, value);
-    if (extension == NULL)
-        return 0;
-    if (X509_add_ext(cert, extension, -1) != 1) {
-        X509_EXTENSION_free(extension);
-        return 0;
-    }
-    X509_EXTENSION_free(extension);
-    return 1;
-}
-
 static X509 *make_cert_with_digest(
     const char *subject_cn,
-    const X509_NAME *issuer_name,
+    X509 *issuer,
     EVP_PKEY *subject_key,
     EVP_PKEY *issuer_key,
     int is_ca,
@@ -69,30 +52,30 @@ static X509 *make_cert_with_digest(
 
     if (cert == NULL || subject == NULL)
         goto done;
-    if (X509_set_version(cert, 2) != 1
+    if (X509_set_version(cert, X509_VERSION_3) != 1
             || ASN1_INTEGER_set(X509_get_serialNumber(cert), serial) != 1
             || X509_gmtime_adj(X509_getm_notBefore(cert), 0) == NULL
             || X509_gmtime_adj(X509_getm_notAfter(cert), 3600) == NULL
             || X509_set_subject_name(cert, subject) != 1
             || X509_set_issuer_name(cert,
-                issuer_name != NULL ? issuer_name : subject) != 1
+                issuer != NULL ? X509_get_subject_name(issuer) : subject) != 1
             || X509_set_pubkey(cert, subject_key) != 1)
         goto done;
     if (is_ca) {
-        if (!add_extension(cert, NID_basic_constraints,
+        if (!fixture_extension(cert, issuer, NID_basic_constraints,
                 ca_constraints != NULL
                     ? ca_constraints : "critical,CA:TRUE")
-                || !add_extension(cert, NID_key_usage,
+                || !fixture_extension(cert, issuer, NID_key_usage,
                     "critical,keyCertSign,cRLSign"))
             goto done;
     } else {
-        if (!add_extension(cert, NID_basic_constraints,
+        if (!fixture_extension(cert, issuer, NID_basic_constraints,
                 "critical,CA:FALSE")
-                || !add_extension(cert, NID_key_usage,
+                || !fixture_extension(cert, issuer, NID_key_usage,
                     "critical,digitalSignature"))
             goto done;
     }
-    if (X509_sign(cert, issuer_key, digest) <= 0)
+    if (!fixture_key_ids(cert, issuer) || X509_sign(cert, issuer_key, digest) <= 0)
         goto done;
     ok = 1;
 
@@ -107,13 +90,13 @@ done:
 
 static X509 *make_cert(
     const char *subject_cn,
-    const X509_NAME *issuer_name,
+    X509 *issuer,
     EVP_PKEY *subject_key,
     EVP_PKEY *issuer_key,
     int is_ca,
     long serial)
 {
-    return make_cert_with_digest(subject_cn, issuer_name, subject_key,
+    return make_cert_with_digest(subject_cn, issuer, subject_key,
         issuer_key, is_ca, serial, NULL, NULL);
 }
 
@@ -251,6 +234,47 @@ static int verify_direct_chain(X509 *trust_anchor, X509 *leaf)
     return ok;
 }
 
+/* This fixture issues exactly one CRL per fresh intermediate. */
+static int add_crl_extensions(X509_CRL *crl, X509 *issuer)
+{
+    X509V3_CTX ctx;
+    ASN1_INTEGER *number = ASN1_INTEGER_new();
+    X509_EXTENSION *aki;
+    int ok;
+
+    X509V3_set_ctx_nodb(&ctx);
+    X509V3_set_ctx(&ctx, issuer, NULL, NULL, crl, 0);
+    aki = X509V3_EXT_nconf_nid(NULL, &ctx, NID_authority_key_identifier, "keyid:always");
+    ok = aki != NULL && X509_CRL_add_ext(crl, aki, -1) == 1
+        && number != NULL && ASN1_INTEGER_set(number, 1) == 1
+        && X509_CRL_add1_ext_i2d(crl, NID_crl_number, number, 0, X509V3_ADD_DEFAULT) == 1;
+    X509_EXTENSION_free(aki);
+    ASN1_INTEGER_free(number);
+    return ok;
+}
+
+static int valid_crl_issuer(X509 *issuer)
+{
+    /* RFC 10007 §4: for v3, absence of keyUsage is not permission. */
+    return issuer != NULL && X509_get_version(issuer) == X509_VERSION_3
+        && X509_get_ext_by_NID(issuer, NID_key_usage, -1) >= 0
+        && (X509_get_key_usage(issuer) & KU_CRL_SIGN) != 0;
+}
+
+static int crl_ids_match(X509_CRL *crl, X509 *issuer)
+{
+    AUTHORITY_KEYID *aki = X509_CRL_get_ext_d2i(crl, NID_authority_key_identifier, NULL, NULL);
+    ASN1_INTEGER *number = X509_CRL_get_ext_d2i(crl, NID_crl_number, NULL, NULL);
+    const ASN1_OCTET_STRING *ski = X509_get0_subject_key_id(issuer);
+    int ok = aki != NULL && aki->keyid != NULL && ski != NULL
+        && ASN1_OCTET_STRING_cmp(aki->keyid, ski) == 0
+        && number != NULL && ASN1_INTEGER_get(number) == 1;
+
+    AUTHORITY_KEYID_free(aki);
+    ASN1_INTEGER_free(number);
+    return ok;
+}
+
 static X509_CRL *make_crl(
     X509 *issuer,
     EVP_PKEY *issuer_key,
@@ -268,7 +292,7 @@ static X509_CRL *make_crl(
         && revocation_time != NULL;
 
     if (ok)
-        ok = X509_CRL_set_version(crl, 1) == 1
+        ok = X509_CRL_set_version(crl, X509_CRL_VERSION_2) == 1
             && X509_CRL_set_issuer_name(
                 crl, X509_get_subject_name(issuer)) == 1
             && X509_CRL_set1_lastUpdate(crl, last_update) == 1
@@ -279,7 +303,8 @@ static X509_CRL *make_crl(
             && X509_CRL_add0_revoked(crl, revoked) == 1;
     if (ok) {
         revoked = NULL;
-        ok = X509_CRL_sort(crl) == 1
+        ok = add_crl_extensions(crl, issuer)
+            && X509_CRL_sort(crl) == 1
             && X509_CRL_sign(crl, issuer_key, NULL) > 0;
     }
     ASN1_TIME_free(revocation_time);
@@ -308,10 +333,12 @@ static int verify_intermediate_chain(
     int verify_error = X509_V_OK;
     int ok = store != NULL && context != NULL && untrusted != NULL
         && sk_X509_push(untrusted, intermediate) > 0
-        && X509_STORE_add_cert(store, root) == 1;
+        && X509_STORE_add_cert(store, root) == 1
+        && X509_STORE_set_flags(store, X509_V_FLAG_X509_STRICT) == 1;
 
     if (ok && crl != NULL)
-        ok = X509_STORE_add_crl(store, crl) == 1
+        ok = valid_crl_issuer(intermediate)
+            && X509_STORE_add_crl(store, crl) == 1
             && X509_STORE_set_flags(store, X509_V_FLAG_CRL_CHECK) == 1;
     if (ok && X509_STORE_CTX_init(
             context, store, leaf, untrusted) == 1) {
@@ -587,7 +614,7 @@ int main(void)
 
         if (ca_cert != NULL) {
             leaf_cert = make_cert("Ed301-EdDSA-v2 test leaf",
-                X509_get_subject_name(ca_cert), leaf_key, ca_key, 0, 2);
+                ca_cert, leaf_key, ca_key, 0, 2);
             ED301V2_CHECK(leaf_cert != NULL, "CA-signed leaf certificate");
             ED301V2_CHECK(ed301v2_pki_certificate_is_exact(leaf_cert),
                 "leaf identifiers are exact before chain validation");
@@ -735,11 +762,11 @@ int main(void)
                     ec_ca_key, ec_ca_key, 1, 101, NULL, EVP_sha256());
             X509 *ecdsa_to_ed_leaf = ec_ca_cert == NULL ? NULL
                 : make_cert_with_digest("Ed301 under ECDSA",
-                    X509_get_subject_name(ec_ca_cert), leaf_key,
+                    ec_ca_cert, leaf_key,
                     ec_ca_key, 0, 102, NULL, EVP_sha256());
             X509 *ed_to_ecdsa_leaf = ec_leaf_key == NULL ? NULL
                 : make_cert("ECDSA under Ed301",
-                    X509_get_subject_name(ca_cert), ec_leaf_key,
+                    ca_cert, ec_leaf_key,
                     ca_key, 0, 103);
 
             ED301V2_CHECK(ec_ca_cert != NULL && ecdsa_to_ed_leaf != NULL
@@ -771,15 +798,15 @@ int main(void)
             ca_key, 1, 201, "critical,CA:TRUE,pathlen:1", NULL);
         X509 *intermediate = root == NULL ? NULL
             : make_cert_with_digest("Ed301 intermediate CA",
-                X509_get_subject_name(root), intermediate_key, ca_key,
+                root, intermediate_key, ca_key,
                 1, 202, "critical,CA:TRUE,pathlen:0", NULL);
         X509 *revoked_leaf = intermediate == NULL ? NULL
             : make_cert("Ed301 revoked leaf",
-                X509_get_subject_name(intermediate), leaf_key,
+                intermediate, leaf_key,
                 intermediate_key, 0, 203);
         X509 *valid_leaf = intermediate == NULL ? NULL
             : make_cert("Ed301 valid leaf",
-                X509_get_subject_name(intermediate), leaf_key,
+                intermediate, leaf_key,
                 intermediate_key, 0, 204);
         X509_CRL *crl = revoked_leaf == NULL ? NULL
             : make_crl(intermediate, intermediate_key, revoked_leaf);
@@ -804,6 +831,16 @@ int main(void)
             OPENSSL_free(der);
         }
 
+        ED301V2_CHECK(root != NULL && intermediate != NULL && valid_leaf != NULL
+                && X509_get0_subject_key_id(root) != NULL
+                && X509_get0_subject_key_id(intermediate) != NULL
+                && X509_get0_authority_key_id(intermediate) != NULL
+                && X509_get0_authority_key_id(valid_leaf) != NULL
+                && ASN1_OCTET_STRING_cmp(X509_get0_subject_key_id(root),
+                    X509_get0_authority_key_id(intermediate)) == 0
+                && ASN1_OCTET_STRING_cmp(X509_get0_subject_key_id(intermediate),
+                    X509_get0_authority_key_id(valid_leaf)) == 0,
+            "RFC 5280 issuer identifiers match both links");
         ED301V2_CHECK(root != NULL && intermediate != NULL
                 && revoked_leaf != NULL && valid_leaf != NULL
                 && ed301v2_pki_certificate_is_exact(root)
@@ -836,6 +873,15 @@ int main(void)
                     root, bad_intermediate, revoked_leaf, NULL, 0),
             "three-level chain rejects a corrupted intermediate");
 
+        X509 *no_usage = X509_new_ex(pki_libctx, NULL);
+        ED301V2_CHECK(no_usage != NULL && X509_set_version(no_usage, X509_VERSION_3) == 1
+                && !valid_crl_issuer(no_usage) && valid_leaf != NULL
+                && !valid_crl_issuer(valid_leaf) && valid_crl_issuer(intermediate),
+            "v3 CRL issuer requires keyUsage with cRLSign");
+        X509_free(no_usage);
+        ED301V2_CHECK(bad_crl != NULL && intermediate != NULL
+                && crl_ids_match(bad_crl, intermediate),
+            "reparsed CRL carries its issuer key identifier and number");
         ED301V2_CHECK(crl != NULL && intermediate != NULL
                 && ed301v2_pki_crl_is_exact(crl)
                 && X509_CRL_verify(crl, intermediate_key) == 1,

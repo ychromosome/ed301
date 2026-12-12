@@ -189,4 +189,6 @@ python3 tools/generate_rust_parameters.py --check rust/crates/ed301-eddsa/src/ge
 python3 tools/generate_x301_parameters.py --check rust/crates/x301/src/x_generated_parameters.rs
 python3 tools/generate_provider_profiles.py ed301 --check provider/common/generated_ed301_profile.h
 python3 tools/generate_provider_profiles.py x301 --check provider/common/generated_x301_profile.h
+python3 tools/generate_provider_profiles.py composite --check provider/common/generated_composite_profile.h
+python3 tools/generate_provider_profiles.py offsets --check provider/common/codec_oid_offsets.h
 ```

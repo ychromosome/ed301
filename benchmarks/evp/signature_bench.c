@@ -99,8 +99,8 @@ int main(int argc, char **argv)
     const char *module_directory;
     const char *extra_provider_name;
     unsigned char message[64];
-    unsigned char signature[256];
-    size_t signature_length = sizeof(signature);
+    unsigned char *signature = NULL;
+    size_t signature_length = 0, capacity = 0;
     size_t count;
     size_t index;
     uint64_t started;
@@ -145,8 +145,14 @@ int main(int argc, char **argv)
     }
 
     if (strcmp(operation, "keygen") != 0) {
+        int size;
+
         key = generate_key(libctx, algorithm, properties);
-        if (key == NULL)
+        if (key == NULL || (size = EVP_PKEY_get_size(key)) <= 0)
+            goto done;
+        capacity = signature_length = (size_t)size;
+        signature = OPENSSL_malloc(capacity);
+        if (signature == NULL)
             goto done;
         if (!sign_once(libctx, properties, key, message, sizeof(message),
                 signature, &signature_length))
@@ -167,7 +173,7 @@ int main(int argc, char **argv)
             EVP_PKEY_free(generated);
             generated = NULL;
         } else if (strcmp(operation, "sign") == 0) {
-            signature_length = sizeof(signature);
+            signature_length = capacity;
             if (!sign_once(libctx, properties, key, message, sizeof(message),
                     signature, &signature_length))
                 goto done;
@@ -191,6 +197,7 @@ int main(int argc, char **argv)
 done:
     if (status != EXIT_SUCCESS)
         ERR_print_errors_fp(stderr);
+    OPENSSL_free(signature);
     EVP_PKEY_free(generated);
     EVP_PKEY_free(key);
     OSSL_PROVIDER_unload(extra_provider);

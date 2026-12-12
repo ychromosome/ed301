@@ -19,6 +19,7 @@
 #include <openssl/x509v3.h>
 
 #include "harness_common.h"
+#include "pki_fixtures.h"
 #include "strict_pki.h"
 #include "v2_tls_policy.h"
 #include "../provider/common/generated_x301_profile.h"
@@ -224,29 +225,16 @@ static int strict_chain_callback(int preverify_ok, X509_STORE_CTX *ctx)
     return preverify_ok;
 }
 
-static int add_extension(X509 *cert, X509 *issuer, int nid, const char *text)
-{
-    X509V3_CTX ctx;
-    X509_EXTENSION *ext;
-    int ok;
-
-    X509V3_set_ctx_nodb(&ctx);
-    X509V3_set_ctx(&ctx, issuer == NULL ? cert : issuer, cert, NULL, NULL, 0);
-    ext = X509V3_EXT_conf_nid(NULL, &ctx, nid, text);
-    ok = ext != NULL && X509_add_ext(cert, ext, -1) == 1;
-    X509_EXTENSION_free(ext);
-    return ok;
-}
-
 static X509 *issue_certificate(FIXTURE *f, EVP_PKEY *key,
     const char *name, int role)
 {
     X509 *cert = X509_new_ex(f->libctx, NULL);
     X509_NAME *subject = X509_NAME_new();
     int ca = role == 0;
+    X509 *issuer = ca ? NULL : f->ca;
 
     if (cert == NULL || subject == NULL
-            || X509_set_version(cert, 2) != 1
+            || X509_set_version(cert, X509_VERSION_3) != 1
             || ASN1_INTEGER_set(X509_get_serialNumber(cert), role + 1) != 1
             || X509_gmtime_adj(X509_getm_notBefore(cert), -60) == NULL
             || X509_gmtime_adj(X509_getm_notAfter(cert), 3600) == NULL
@@ -256,14 +244,15 @@ static X509 *issue_certificate(FIXTURE *f, EVP_PKEY *key,
             || X509_set_issuer_name(cert, ca ? subject
                 : X509_get_subject_name(f->ca)) != 1
             || X509_set_pubkey(cert, key) != 1
-            || !add_extension(cert, ca ? NULL : f->ca, NID_basic_constraints,
+            || !fixture_extension(cert, issuer, NID_basic_constraints,
                 ca ? "critical,CA:TRUE" : "critical,CA:FALSE")
-            || !add_extension(cert, ca ? NULL : f->ca, NID_key_usage,
+            || !fixture_extension(cert, issuer, NID_key_usage,
                 ca ? "critical,keyCertSign,cRLSign" : "critical,digitalSignature")
-            || (!ca && !add_extension(cert, f->ca, NID_ext_key_usage,
+            || (!ca && !fixture_extension(cert, issuer, NID_ext_key_usage,
                 role == 1 ? "serverAuth" : "clientAuth"))
-            || (role == 1 && !add_extension(cert, f->ca,
+            || (role == 1 && !fixture_extension(cert, issuer,
                 NID_subject_alt_name, "DNS:" TEST_HOST))
+            || !fixture_key_ids(cert, issuer)
             || X509_sign(cert, f->ca_key, NULL) <= 0
                 || !ed301v2_pki_verify_certificate(cert, f->ca_key)) {
         X509_NAME_free(subject);
@@ -332,13 +321,7 @@ static int pair_new(TCP_PAIR *pair, SSL_CTX *server_ctx, SSL_CTX *client_ctx)
     if (pair->server == NULL || pair->client == NULL
             || SSL_set_fd(pair->server, pair->server_fd) != 1
             || SSL_set_fd(pair->client, pair->client_fd) != 1
-            || SSL_set_tlsext_host_name(pair->client, TEST_HOST) != 1)
-        goto error;
-#if OPENSSL_VERSION_MAJOR >= 4
-    if (SSL_set1_dnsname(pair->client, TEST_HOST) != 1)
-#else
-    if (SSL_set1_host(pair->client, TEST_HOST) != 1)
-#endif
+            || !set_client_server_name(pair->client, TEST_HOST))
         goto error;
     SSL_set_accept_state(pair->server);
     SSL_set_connect_state(pair->client);

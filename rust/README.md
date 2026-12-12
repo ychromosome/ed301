@@ -24,9 +24,11 @@ forks kept in [`vendor/`](vendor), each with an `ED301_PATCHES.md`:
 
 - `sign-self-verify` verifies each signature before returning it, as a guard
   against faults in deterministic signing.
-- `secret-taint-instrumentation` is used only by the Valgrind harnesses in
-  `secret-taint/` and `x301-secret-taint/`; run them with
-  [`run_secret_taint.py`](run_secret_taint.py).
+- `secret-taint-instrumentation` is a test feature. The core harnesses in
+  `secret-taint/` and `x301-secret-taint/` use
+  [`run_secret_taint.py`](run_secret_taint.py). The separate
+  [composite harness](../provider-tests/run_o5_focused.py) also enables
+  the feature for its instrumented provider build.
 
 ## Hash backend
 

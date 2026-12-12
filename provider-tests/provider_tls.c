@@ -37,6 +37,7 @@
 #include <openssl/x509v3.h>
 
 #include "harness_common.h"
+#include "pki_fixtures.h"
 #include "vectors.h"
 
 #include "v2_tls_policy.h"
@@ -336,23 +337,6 @@ static int cv_sequence_matches(
 
 /* ---------------------------------------------------------------- PKI */
 
-static int add_ext(X509 *cert, X509 *issuer, int nid, const char *value)
-{
-    X509V3_CTX ctx;
-    X509_EXTENSION *extension;
-    int ok;
-
-    X509V3_set_ctx_nodb(&ctx);
-    X509V3_set_ctx(&ctx, issuer != NULL ? issuer : cert, cert, NULL, NULL,
-        0);
-    extension = X509V3_EXT_conf_nid(NULL, &ctx, nid, value);
-    if (extension == NULL)
-        return 0;
-    ok = X509_add_ext(cert, extension, -1) == 1;
-    X509_EXTENSION_free(extension);
-    return ok;
-}
-
 static X509_NAME *make_name(const char *common_name)
 {
     X509_NAME *name = X509_NAME_new();
@@ -390,7 +374,7 @@ static X509 *issue_cert(
 
     if (cert == NULL || subject == NULL)
         goto done;
-    if (X509_set_version(cert, 2) != 1
+    if (X509_set_version(cert, X509_VERSION_3) != 1
             || ASN1_INTEGER_set(X509_get_serialNumber(cert), serial) != 1
             || X509_gmtime_adj(X509_getm_notBefore(cert), 0) == NULL
             || X509_gmtime_adj(X509_getm_notAfter(cert), 3600) == NULL
@@ -400,25 +384,27 @@ static X509 *issue_cert(
             || X509_set_pubkey(cert, subject_key) != 1)
         goto done;
     if (is_ca) {
-        if (!add_ext(cert, issuer_cert, NID_basic_constraints,
+        if (!fixture_extension(cert, issuer_cert, NID_basic_constraints,
                 "critical,CA:TRUE")
-                || !add_ext(cert, issuer_cert, NID_key_usage,
+                || !fixture_extension(cert, issuer_cert, NID_key_usage,
                     "critical,keyCertSign,cRLSign"))
             goto done;
     } else {
         char san[128];
 
-        snprintf(san, sizeof(san), "DNS:%s", dns_name);
-        if (!add_ext(cert, issuer_cert, NID_basic_constraints,
+        if (dns_name != NULL)
+            snprintf(san, sizeof(san), "DNS:%s", dns_name);
+        if (!fixture_extension(cert, issuer_cert, NID_basic_constraints,
                 "critical,CA:FALSE")
-                || !add_ext(cert, issuer_cert, NID_key_usage,
+                || !fixture_extension(cert, issuer_cert, NID_key_usage,
                     "critical,digitalSignature")
-                || !add_ext(cert, issuer_cert, NID_ext_key_usage,
+                || !fixture_extension(cert, issuer_cert, NID_ext_key_usage,
                     extended_key_usage)
-                || !add_ext(cert, issuer_cert, NID_subject_alt_name, san))
+                || (dns_name != NULL
+                    && !fixture_extension(cert, issuer_cert, NID_subject_alt_name, san)))
             goto done;
     }
-    if (X509_sign(cert, issuer_key, NULL) <= 0)
+    if (!fixture_key_ids(cert, issuer_cert) || X509_sign(cert, issuer_key, NULL) <= 0)
         goto done;
     ok = 1;
 
@@ -513,18 +499,6 @@ error:
     SSL_free(server);
     SSL_free(client);
     return 0;
-}
-
-static int set_client_server_name(SSL *client, const char *server_name)
-{
-    if (client == NULL || server_name == NULL
-            || SSL_set_tlsext_host_name(client, server_name) != 1)
-        return 0;
-#if OPENSSL_VERSION_NUMBER >= 0x40000000L
-    return SSL_set1_dnsname(client, server_name) == 1;
-#else
-    return SSL_set1_host(client, server_name) == 1;
-#endif
 }
 
 static int resume_tls13_session(
@@ -1365,6 +1339,18 @@ int main(void)
                 && outcome.verify_result == X509_V_ERR_HOSTNAME_MISMATCH,
             "wrong hostname fails with HOSTNAME_MISMATCH (got %ld)",
             outcome.verify_result);
+
+        const char *const invalid_dns[] = { NULL, "serv*.v2.test.example" };
+        for (size_t i = 0; i < sizeof(invalid_dns) / sizeof(invalid_dns[0]); ++i) {
+            X509 *leaf = issue_cert(SERVER_NAME, invalid_dns[i], "serverAuth",
+                ca_cert, server_key, ca_key, 0, 100 + (long)i);
+            memset(&options, 0, sizeof(options));
+            ED301V2_CHECK(leaf != NULL
+                    && run_tls(ca_cert, leaf, server_key, NULL, NULL, &options, &outcome) == 1
+                    && !outcome.handshake_ok && outcome.verify_result == X509_V_ERR_HOSTNAME_MISMATCH,
+                "RFC 9525 rejects %s", i == 0 ? "CN-only identity" : "partial wildcard");
+            X509_free(leaf);
+        }
 
         /* Wrong EKU: server presents a clientAuth-only leaf. */
         {
