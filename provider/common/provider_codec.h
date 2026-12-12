@@ -225,6 +225,53 @@ static const OSSL_PARAM *curve301_private_codec_settable_ctx_params(
     return parameters;
 }
 
+static int curve301_codec_copy_string(
+    CURVE301_PROVIDER_CONTEXT *provider,
+    const OSSL_PARAM *parameter,
+    char **copy,
+    size_t *allocation)
+{
+    const char *value = NULL;
+    size_t length = parameter->data_size;
+
+    if (parameter->data == NULL) {
+        if (parameter->data_type == OSSL_PARAM_UTF8_STRING && length == 0)
+            return 1;
+        goto invalid;
+    }
+    if (!OSSL_PARAM_get_utf8_string_ptr(parameter, &value))
+        goto invalid;
+    if (value == NULL) {
+        if (length == 0)
+            return 1;
+        goto invalid;
+    }
+    /* A setter's UTF8_PTR must carry the referenced string length. */
+    if (parameter->data_type == OSSL_PARAM_UTF8_PTR && length == 0)
+        goto invalid;
+    if (length >= INT_MAX)
+        goto invalid;
+    if (length != 0 && value[length - 1] == '\0')
+        length--;
+    if (memchr(value, '\0', length) != NULL)
+        goto invalid;
+    *copy = curve301_allocate(provider, length + 1);
+    if (*copy == NULL) {
+        curve301_raise(provider, CURVE301_R_ALLOCATION_FAILURE,
+            "encrypted PKCS#8 parameter allocation failed");
+        return 0;
+    }
+    memcpy(*copy, value, length);
+    (*copy)[length] = '\0';
+    *allocation = length + 1;
+    return 1;
+
+invalid:
+    curve301_raise(provider, CURVE301_R_SERIALIZATION_FAILURE,
+        "invalid encrypted PKCS#8 cipher parameters");
+    return 0;
+}
+
 static int curve301_private_codec_set_ctx_params(
     void *codec_context,
     const OSSL_PARAM parameters[])
@@ -234,8 +281,8 @@ static int curve301_private_codec_set_ctx_params(
     const OSSL_PARAM *properties_parameter;
     const OSSL_PARAM *iterations_parameter = NULL;
     const OSSL_PARAM *parameter;
-    const char *cipher_name = NULL;
-    const char *properties = NULL;
+    char *cipher_name = NULL;
+    size_t cipher_length = 0;
     EVP_CIPHER *cipher;
     char *properties_copy = NULL;
     size_t properties_length = 0;
@@ -271,16 +318,17 @@ static int curve301_private_codec_set_ctx_params(
     }
     properties_parameter = OSSL_PARAM_locate_const(
         parameters, OSSL_ENCODER_PARAM_PROPERTIES);
-    if (!OSSL_PARAM_get_utf8_string_ptr(cipher_parameter, &cipher_name)
+    if (!curve301_codec_copy_string(codec->provider, cipher_parameter,
+            &cipher_name, &cipher_length)
             || (properties_parameter != NULL
-                && !OSSL_PARAM_get_utf8_string_ptr(
-                    properties_parameter, &properties))) {
+                && !curve301_codec_copy_string(codec->provider,
+                    properties_parameter, &properties_copy, &properties_length))) {
+        curve301_clear_free(codec->provider, cipher_name, cipher_length);
         codec->invalid = 1;
-        curve301_raise(codec->provider, CURVE301_R_SERIALIZATION_FAILURE,
-            "invalid encrypted PKCS#8 cipher parameters");
         return 0;
     }
     if (cipher_name == NULL) {
+        curve301_clear_free(codec->provider, properties_copy, properties_length);
         EVP_CIPHER_free(codec->cipher);
         codec->cipher = NULL;
         curve301_clear_free(codec->provider, codec->cipher_properties,
@@ -295,25 +343,14 @@ static int curve301_private_codec_set_ctx_params(
     }
     codec->cipher_intent = 1;
     cipher = EVP_CIPHER_fetch(
-        codec->provider->libctx, cipher_name, properties);
+        codec->provider->libctx, cipher_name, properties_copy);
+    curve301_clear_free(codec->provider, cipher_name, cipher_length);
     if (cipher == NULL) {
+        curve301_clear_free(codec->provider, properties_copy, properties_length);
         codec->invalid = 1;
         curve301_raise(codec->provider, CURVE301_R_SERIALIZATION_FAILURE,
             "encrypted PKCS#8 cipher fetch failed");
         return 0;
-    }
-    if (properties != NULL) {
-        properties_length = strlen(properties) + 1;
-        properties_copy = curve301_allocate(
-            codec->provider, properties_length);
-        if (properties_copy == NULL) {
-            EVP_CIPHER_free(cipher);
-            codec->invalid = 1;
-            curve301_raise(codec->provider, CURVE301_R_ALLOCATION_FAILURE,
-                "encrypted PKCS#8 property allocation failed");
-            return 0;
-        }
-        memcpy(properties_copy, properties, properties_length);
     }
     EVP_CIPHER_free(codec->cipher);
     curve301_clear_free(codec->provider, codec->cipher_properties,

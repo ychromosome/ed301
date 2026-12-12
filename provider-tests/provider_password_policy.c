@@ -166,6 +166,27 @@ static void check_module(const char *module, const char *properties)
             X509_SIG_free(encrypted);
             OSSL_ENCODER_CTX_free(ctx);
 
+            {
+                char name[sizeof("AES-256-CBC") - 1];
+                char query[sizeof("provider=default") - 1];
+                OSSL_PARAM exact[] = {
+                    OSSL_PARAM_utf8_string(OSSL_ENCODER_PARAM_CIPHER, name, sizeof(name)),
+                    OSSL_PARAM_utf8_string(OSSL_ENCODER_PARAM_PROPERTIES, query, sizeof(query)),
+                    OSSL_PARAM_uint(CURVE301_ENCODER_PARAM_PBKDF2_ITERATIONS, &custom),
+                    OSSL_PARAM_END
+                };
+
+                memcpy(name, "AES-256-CBC", sizeof(name));
+                memcpy(query, "provider=default", sizeof(query));
+                ctx = encoder(key, formats[f], structures[s], properties);
+                set_ok = ctx != NULL && OSSL_ENCODER_CTX_set_params(ctx, exact) == 1;
+                encrypted = set_ok ? encrypted_output(ctx, formats[f]) : NULL;
+                ED301V2_CHECK(iterations_match(encrypted, custom),
+                    "exact-sized cipher and properties produce encrypted PKCS#8");
+                X509_SIG_free(encrypted);
+                OSSL_ENCODER_CTX_free(ctx);
+            }
+
             ctx = encoder(key, formats[f], structures[s], properties);
             parameters[0] = OSSL_PARAM_construct_uint(
                 CURVE301_ENCODER_PARAM_PBKDF2_ITERATIONS, &custom);

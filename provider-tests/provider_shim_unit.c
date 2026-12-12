@@ -616,6 +616,45 @@ int main(void)
             && !codec.invalid,
         "private encoder retains the requested cipher properties");
 
+    {
+        char name[] = "AES-256-CBC!";
+        char query[] = "provider=defaultx";
+        char *name_ptr = name;
+        OSSL_PARAM bounded[] = {
+            OSSL_PARAM_utf8_string(OSSL_ENCODER_PARAM_CIPHER, name, sizeof(name) - 2),
+            OSSL_PARAM_utf8_string(OSSL_ENCODER_PARAM_PROPERTIES, query, sizeof(query) - 2),
+            OSSL_PARAM_END
+        };
+
+        ED301V2_CHECK(curve301_private_codec_set_ctx_params(&codec, bounded)
+                && codec.cipher_properties_length == sizeof("provider=default")
+                && strcmp(codec.cipher_properties, "provider=default") == 0,
+            "bytes beyond either declared string are ignored");
+        bounded[1].data_size = SIZE_MAX;
+        ED301V2_CHECK(!curve301_private_codec_set_ctx_params(&codec, bounded)
+                && codec.invalid, "oversized properties poison the encoder");
+        bounded[1].data_size = sizeof(query);
+        query[sizeof(query) - 2] = '\0';
+        ED301V2_CHECK(!curve301_private_codec_set_ctx_params(&codec, bounded)
+                && codec.invalid, "embedded NUL cannot truncate properties");
+        bounded[1].data_size--;
+        name[sizeof(name) - 2] = '\0';
+        bounded[0].data_size++;
+        ED301V2_CHECK(curve301_private_codec_set_ctx_params(&codec, bounded)
+                && !codec.invalid, "a counted terminal NUL is accepted");
+        bounded[0] = OSSL_PARAM_construct_utf8_ptr(
+            OSSL_ENCODER_PARAM_CIPHER, &name_ptr, strlen(name_ptr));
+        ED301V2_CHECK(curve301_private_codec_set_ctx_params(&codec, bounded)
+                && !codec.invalid, "a sized UTF8_PTR cipher remains supported");
+        bounded[0].data_size = 0;
+        ED301V2_CHECK(!curve301_private_codec_set_ctx_params(&codec, bounded)
+                && codec.invalid, "an unsized UTF8_PTR cipher is rejected");
+        bounded[0].data_size = strlen(name_ptr);
+        ED301V2_CHECK(curve301_private_codec_set_ctx_params(&codec, bounded)
+                && !codec.invalid, "a sized UTF8_PTR recovers the encoder");
+        ERR_clear_error();
+    }
+
     properties[0] = OSSL_PARAM_construct_utf8_string(
         OSSL_ENCODER_PARAM_PROPERTIES, "provider=default", 0);
     properties[1] = OSSL_PARAM_construct_end();
