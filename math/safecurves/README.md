@@ -65,9 +65,10 @@ For Ed448 the row is Ed448-Goldilocks, with d = −39081, **not** the
 
 The script reads a file named [rigid](ed301/rigid), even though the input
 list on the page omits it. It accepts only `fully rigid` or `somewhat rigid`.
-It does not evaluate the generation history. We supply `unassessed` to avoid
-asserting either classification. This makes both flags above false, not a
-finding of manipulation.
+It does not evaluate the generation history. Our [selection review](RIGIDITY.md)
+finds `somewhat rigid` the closest qualitative description, but the evidence
+does not establish a pass. We retain `unassessed`. This makes both flags
+above false, not a finding of manipulation.
 
 The [rule](../selection/REGELDATEI_ED301-v2.md) fixes p and d and takes
 the first qualifying a = (907 + c)². The [confirmation record](../selection/search_result.json)

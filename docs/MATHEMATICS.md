@@ -66,7 +66,8 @@ curve has a single point of order two, `u = 0`.
 | Anomalous | no | no |
 
 The fundamental CM discriminant of `t² − 4p` has 290 bits; the Frobenius
-conductor is 94. The rho figure is a generic attack-cost estimate, not a
+conductor is 94. A [later computation](ENDOMORPHISMS.md) also determines
+the geometric endomorphism ring. The rho figure is a generic attack-cost estimate, not a
 security proof. Both algorithms are classical and offer no post-quantum
 security; the TLS hybrid relies on ML-KEM-1024 for that.
 
@@ -117,6 +118,7 @@ result, whose SHA-256 is recorded in the parameter file) and
 
 No integer `s` from 1 to 906 yields an `a = s²` that meets the same criteria.
 The signed search starts at `s = 907`, corresponding to `c = 0`.
+See the [selection review and check of the omitted interval](../math/safecurves/RIGIDITY.md).
 
 ## Base point
 
