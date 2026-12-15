@@ -39,9 +39,8 @@ candidate to pass the [selection rule](docs/MATHEMATICS.md) was
 
 ### SafeCurves comparison
 
-**Ed301 passes all 10 computed categories.** We left the separate assessment
-of the selection process (rigidity) open. With that input the script reports
-`verify-safecurve = False`. The Ed301 results are ours, not a SafeCurves listing.
+**Ed301 passes all 10 computed categories.** The selection process is
+assessed separately. The recorded script result is `verify-safecurve = False`.
 
 | Property | Ed25519 | P-256 | **Ed301-v2** | P-384 | Ed448 |
 | :--- | ---: | ---: | ---: | ---: | ---: |
@@ -56,7 +55,11 @@ of the selection process (rigidity) open. With that input the script reports
 | Montgomery ladder | Yes | No | **Yes** | No | Yes |
 | Completeness test | Yes | No | **Yes** | No | Yes |
 | Elligator 2 applicable | Yes | No | **Yes** | No | Yes |
-| Rigidity criterion | Met | Not met | **Open** | Not met | Met |
+| Rigidity | Fully rigid | Manipulatable | **Somewhat rigid¹** | Manipulatable | Fully rigid |
+
+¹ [Provisional project assessment](math/safecurves/RIGIDITY.md), **not a pass**
+or a SafeCurves listing. No independent review has confirmed this classification.
+The [verification input](math/safecurves/ed301/rigid) remains `unassessed`.
 
 Rho and joint estimates are log₂ operation counts, not measured runtimes.
 The embedding index is (prime subgroup order − 1) / embedding degree.
@@ -65,6 +68,7 @@ for the curve underlying Ed25519 and Ed448-Goldilocks for Ed448. These are
 curve criteria, not ratings of signature schemes or implementations.
 
 [Ed301 results, comparison sources and reproduction](math/safecurves/) ·
+[Endomorphism ring comparison](docs/ENDOMORPHISMS.md) ·
 [Prime certificates](math/certificates/)
 
 ## Performance
