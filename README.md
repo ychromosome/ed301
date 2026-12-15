@@ -33,17 +33,39 @@ both without fallback; loading a module alone does not enforce that policy.
 
 `a·x² + y² = 1 + d·x²·y²` over `F_p`:
 
-| Parameter | Value |
-| --- | --- |
-| `p` | `2^301 − 2^89 + 907` |
-| `a`, `d` | `247399²`, `−301` |
-| Order | `4q`, `q` prime of 300 bits |
-| Twist order | `4q_t`, `q_t` prime of 299 bits |
-| Generic attack cost | about `2^149.3` group operations (Pollard rho) |
+The field prime is `p = 2^301 − 2^89 + 907` and `d = −301`. The first
+candidate to pass the [selection rule](docs/MATHEMATICS.md) was
+`a = 247399²` at counter `c = 246492`.
 
-The first candidate to pass the signed selection rule was `a = 247399²`
-at counter `c = 246492`. See the [certificates and verification tools](math)
-and [selection criteria](docs/MATHEMATICS.md).
+### SafeCurves comparison
+
+**Ed301 passes all 10 computed categories.** We left the separate assessment
+of the selection process (rigidity) open. With that input the script reports
+`verify-safecurve = False`. The Ed301 results are ours, not a SafeCurves listing.
+
+| Property | Ed25519 | P-256 | **Ed301-v2** | P-384 | Ed448 |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| Field size (bits) | 255 | 256 | **301** | 384 | 448 |
+| Prime subgroup (bits) | 253 | 256 | **300** | 384 | 446 |
+| Cofactor · curve / twist | 8 / 4 | 1 / 34,905 | **4 / 4** | 1 / 1 | 4 / 4 |
+| Embedding index · curve / twist | 6 / 1 | 3 / 2 | **4 / 2** | 14 / 1 | 2 / 4 |
+| Rho · curve | 125.8 | 127.8 | **149.3** | 191.8 | 222.8 |
+| Rho · twist | 126.3 | 120.3 | **149.3** | 191.8 | 222.8 |
+| Joint estimate | 124.3 | 120.3 | **148.3** | 191.8 | 221.8 |
+| CM field discriminant (bits) | 255 | 258 | **290** | 386 | 448 |
+| Montgomery ladder | Yes | No | **Yes** | No | Yes |
+| Completeness test | Yes | No | **Yes** | No | Yes |
+| Elligator 2 applicable | Yes | No | **Yes** | No | Yes |
+| Rigidity criterion | Met | Not met | **Open** | Not met | Met |
+
+Rho and joint estimates are log₂ operation counts, not measured runtimes.
+The embedding index is (prime subgroup order − 1) / embedding degree.
+The [SafeCurves tables](https://safecurves.cr.yp.to/index.html) use Curve25519
+for the curve underlying Ed25519 and Ed448-Goldilocks for Ed448. These are
+curve criteria, not ratings of signature schemes or implementations.
+
+[Ed301 results, comparison sources and reproduction](math/safecurves/) ·
+[Prime certificates](math/certificates/)
 
 ## Performance
 
